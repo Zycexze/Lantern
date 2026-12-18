@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<title>Lantern</title><link rel="stylesheet" href="xterm.css"><link rel="stylesheet" href="main.css"><link rel="stylesheet" href="tools.css"><link rel="stylesheet" href="files.css"></head>
+<body class="overview dark">
+<aside>
+<header><svg viewBox="0 0 30 32" width="25" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M11 7V5a4 4 0 0 1 8 0v2M8 7h14l4 8-4 10H8L4 15zM11 29h8M13 7l-2 8 2 10M17 7l2 8-2 10"/></svg>Lantern</header>
+<div class="sidegroup">
+<button id="overview">主機管理</button>
+<button id="favorites">我的收藏</button>
+<button id="recent">最近使用</button></div>
+<div class="sessionTitle">工作階段 <span id="sessionCount"></span><button id="add" title="新增連線"></button></div>
+<label class="search"><input id="search" placeholder="快速切換" autocomplete="off"><kbd>Ctrl ⇧ K</kbd></label>
+<nav id="tree"></nav>
+<div class="sidegroup base"><button id="restore">全部接回</button><button id="settings">偏好設定</button></div>
+</aside>
+<main>
+<div class="bar"><button id="toggle" title="切換側欄"></button><div id="crumb"><b id="place">主機管理</b></div><div id="tabs"></div><button id="newtab" title="在這台主機開啟 SSH"></button>
+<div id="worktools"><button id="split" title="分割畫面"></button><button id="zoomout" title="還原分割" hidden></button><button id="find" title="搜尋終端 · Ctrl+F"></button><button id="filesButton" title="遠端檔案 · Ctrl+Shift+E"></button><button id="aiButton" title="AI 監控與恢復"></button><button id="focusMode" title="專注模式 · F11"></button><button id="sessionTools" title="工作選單"></button></div><button id="back" hidden>返回終端</button><button id="keys" title="鍵盤快捷鍵"></button><button id="theme" title="切換深淺色"></button></div>
+<div id="stage">
+<article id="empty">
+
+<div class="tools"><div id="modes"><button id="mine">我的主機</button><button id="from">SSH Config</button></div>
+<label class="filter"><input id="filter" placeholder="搜尋主機或位址" autocomplete="off"><kbd>/</kbd></label>
+<button class="primary" id="start">新增連線</button></div>
+<div class="listhead"><span id="source"></span><button id="reload" title="重新讀取設定檔"></button><button id="batch">匯入主機</button></div>
+<div class="columns"><label id="check" title="全選"><input aria-label="全選" id="all" type="checkbox"></label><span>主機名稱</span><span class="endpoint">連線位址</span><span class="port">連接埠</span><span class="actionsTitle">連線方式</span></div><div id="hostlist"></div>
+</article>
+<div id="findBar" hidden><input id="needle" placeholder="搜尋終端"><span id="matches"></span><button id="findPrev">↑</button><button id="findNext">↓</button><button id="findClose">×</button></div><button id="docked" hidden>從獨立視窗收回</button><div id="notice" hidden></div>
+</div>
+<footer><span id="status"></span><span id="metricsText"></span><span id="detail"></span></footer>
+</main>
+<div id="menu" popover></div>
+<dialog id="dlg">
+<div class="dialoghead"><div class="badge" id="badge"></div><h2 id="heading"></h2><button id="cancel" title="關閉"></button></div>
+<form id="hostform">
+<div class="fields"><label>主機別名或位址<input required id="address" placeholder="dev 或 user@server" maxlength="254"></label>
+<label class="small">連接埠<input id="port" type="number" min="1" max="65535" placeholder="預設"></label></div>
+<h3>連線方式</h3>
+<div id="methods">
+<label><input type="radio" name="method" value="shell" checked><b>SSH 終端</b><small>直接開啟 Shell，與其他分頁共用登入</small></label>
+<label><input type="radio" name="method" value="tmux"><b>tmux 工作</b><small>選擇遠端工作，斷線後可重新接回</small></label>
+<label><input type="radio" name="method" value="direct"><b>原生 SSH</b><small>使用獨立連線，不需要 Python 或 tmux</small></label></div>
+<p>共用登入需要遠端 Python 3。首次連線請核對主機指紋。</p>
+<div class="actions"><button type="button" id="dismiss">取消</button><button class="primary">連線</button></div>
+</form>
+<div id="scanner" hidden><p id="hint"></p><div id="console"></div>
+<div id="pick" hidden><label><input type="checkbox" id="pickall">全選未附著工作</label><span id="picked"></span></div>
+<div id="choices"></div>
+<form id="createform"><input id="newname" placeholder="新工作名稱（英數、_ 或 -）" required pattern="[a-zA-Z0-9_][a-zA-Z0-9_\-]{0,47}"><button>建立工作</button></form>
+<div class="actions"><button id="remove">移除主機</button><button id="plain">原生 SSH</button><button id="rescan">重新掃描</button><button class="primary" id="import">開啟工作</button></div></div>
+</dialog>
+<dialog id="prefs"><div class="dialoghead"><h2>偏好設定</h2><button title="關閉"></button></div>
+<label>介面外觀<select id="appearance"><option value="light">淺色</option><option value="dark">深色</option></select></label>
+<label>終端字級<select id="font"></select></label>
+
+<label>等寬字型<select id="family"><option>Consolas</option><option>Cascadia Mono</option><option>Courier New</option></select></label>
+<label>行距<select id="spacing"><option>1</option><option>1.1</option><option>1.25</option><option>1.5</option></select></label>
+<label>游標<select id="cursor"><option value="block">方塊</option><option value="bar">直線</option><option value="underline">底線</option></select></label>
+<label>選取即複製<input type="checkbox" id="autoCopy"></label>
+<label>最小化到系統匣<input type="checkbox" id="tray"></label>
+<label>主機資源監控<input type="checkbox" id="metrics"></label>
+<label>自動辨識 AI 對話<input type="checkbox" id="tracking"></label>
+<label>桌面通知<input type="checkbox" id="alerts"></label><p>外觀與字級會自動儲存在這台電腦。</p></dialog>
+<dialog id="shortcuts"><div class="dialoghead"><h2>鍵盤快捷鍵</h2><button title="關閉"></button></div></dialog>
+<dialog class="tool" id="editDialog"><div class="dialoghead"><h2>工作資訊</h2><button class="dismiss"></button></div>
+<p id="original"></p><label>顯示名稱<input id="alias" maxlength="70"></label><label>備註<textarea id="memo" rows="4" maxlength="1500"></textarea></label><div class="actions"><label><input type="checkbox" id="pinned">釘選到最前面</label><button class="primary" id="editSave">儲存</button></div></dialog>
+<dialog class="tool" id="splitDialog"><div class="dialoghead"><h2 id="splitTitle">分割畫面</h2><button class="dismiss"></button></div>
+<p>選擇要並排的分頁。拖曳分隔線調整大小，雙擊工作標題放大。</p><div id="splitChoices"></div>
+<div class="actions"><button id="unsplit">取消分割</button><button id="newRight">右側新增 SSH</button><button id="newBelow">下方新增 SSH</button></div></dialog>
+<dialog class="tool" id="aiDialog"><div class="dialoghead"><h2 id="aiTitle"></h2><button class="dismiss"></button></div>
+<div id="conversation" aria-live="polite"></div><button class="primary" id="resumeAI">在新 tmux 恢復此對話</button>
+<details id="hookOptions"><summary>進階 · 任務通知與權限提醒</summary><p>自動辨識對話不需要 Hook。若要收到任務完成或等待確認的通知，可選擇啟用。啟用後會先備份設定，再加入 Hook，並在遠端 ~/.local/state/lantern 寫入事件程式與對話 ID、目錄、狀態和時間。只會收集 Lantern Shell 或 tmux 內的事件。停用會移除 Hook，保留紀錄。</p>
+<div class="pickRow"><span>~/.codex/hooks.json</span><button data-hook="codex on">啟用 Codex</button><button data-hook="codex off">停用 Codex</button></div>
+<div class="pickRow"><span>~/.claude/settings.json</span><button data-hook="claude on">啟用 Claude</button><button data-hook="claude off">停用 Claude</button></div><p id="hookResult"></p></details></dialog><div id="toast" role="status" hidden></div>
+<script src="xterm.js"></script><script src="addon-fit.js"></script><script src="hosts.js"></script><script src="addon-web-links.js"></script><script src="addon-serialize.js"></script><script src="addon-search.js"></script><script src="ime.js"></script><script src="panes.js"></script><script src="desktop.js"></script><script src="app.js"></script><script src="files.js"></script>
+</body></html>
+
+
+

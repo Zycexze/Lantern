@@ -1,0 +1,14 @@
+bin/
+dist/
+vendor/
+Lantern-Windows-x64.zip
+
+__pycache__/
+*.pyc
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.docx
+ui/ridge.svg

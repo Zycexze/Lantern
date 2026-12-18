@@ -1,0 +1,6 @@
+Host one two # more
+  User local
+  HostName hello
+Include conf.d/*.conf
+Host * !all *.x
+Host other

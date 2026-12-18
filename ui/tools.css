@@ -1,0 +1,49 @@
+#worktools,#findBar,.pickRow,.paneLabel,.tool label{display:flex;align-items:center;gap:6px}
+#worktools{gap:1px}
+#worktools button{padding:6px;color:var(--sub)}
+#worktools button:hover{color:var(--active)}
+.overview #worktools,body.zen :is(aside,.bar,footer){display:none}
+#stage{overflow:hidden}
+.paneLabel,.divider{position:absolute;z-index:2;background:#1a1a1a}
+.paneLabel{height:28px;padding:0 10px;color:#aaa;font-size:12px;cursor:pointer;border-bottom:1px solid #282828}
+.paneLabel.selected{color:#ffb676;border-bottom-color:#aa6d3d}
+.paneLabel span,.pickRow span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.paneLabel button{padding:2px;color:#aaa}
+.paneLabel button:hover{background:#373737;color:white}
+.divider{background:#2b2b2b}
+.divider.x{cursor:col-resize}.divider.y{cursor:row-resize}
+.divider:hover{background:#e2985b}
+#findBar{position:absolute;right:15px;top:8px;z-index:8;background:var(--paper);border:1px solid var(--edge);padding:5px;border-radius:5px}
+#findBar input{width:172px;padding:6px}
+#findBar button{padding:4px 7px}
+#matches,.aiState{color:var(--sub);font-size:11px;white-space:nowrap}
+.aiState.waiting,.aiState.running,.aiState.done,.aiState.failed{background:none}
+.aiState.waiting,.unread .aiState{color:var(--active)}
+.aiState.failed{color:#ed8b76}
+.unread .dot{outline:1px solid var(--active);outline-offset:2px}
+.glyph-pin{width:14px;color:var(--active)}
+.item:has(.aiState){height:48px;flex-wrap:wrap;position:relative;padding-bottom:15px}
+.item .aiState{position:absolute;bottom:3px;left:40px}
+.tab:has(.aiState){max-width:255px}
+.tool input:not([type=checkbox]),.tool textarea{display:block;flex:1;font:inherit;resize:vertical;background:var(--soft);border:1px solid var(--edge);color:inherit;padding:9px;border-radius:5px}
+.tool label{margin:10px 0}.tool textarea{margin-left:28px}
+.tool .actions label{margin-right:auto}
+.pickRow{border-bottom:1px solid var(--line);padding:7px 0}
+.pickRow button{font-size:13px;color:var(--active)}
+#conversation{overflow-wrap:anywhere;user-select:text;margin:16px 0 20px}
+#conversation strong{display:block;margin-bottom:12px}
+.aiDetail{display:grid;grid-template-columns:64px 1fr;gap:10px;margin:6px 0;line-height:1.6}
+.aiDetail span,#hookOptions summary{color:#aaa}
+.aiDetail code{font:13px/1.65 Consolas,monospace}
+#hookOptions{margin-top:20px;border-top:1px solid #303030;padding-top:14px}
+#hookOptions summary{cursor:pointer;font-size:13px}
+#hookOptions summary:hover{color:#ffa65c}
+#metricsText{font:12px Consolas;white-space:pre;color:#c8c8c8}
+footer:has(#metricsText:not(:empty)) #status{display:none}
+#docked{position:absolute;top:45%;left:50%;transform:translateX(-50%);color:#ffac6a}
+#menu{overflow:auto;max-height:90vh}
+#prefs{overflow:auto}
+.term .composition-view.active,#screen .composition-view.active{background:#262626;color:#fafafa;border-bottom:1px solid #ffac6a}
+@media(max-width:990px){body:not(.overview) :is(#keys,#theme){display:none}.bar{gap:3px;padding-inline:8px}}
+@media(max-width:720px){#aiButton,#focusMode{display:none}#metricsText{font-size:11px}}
+

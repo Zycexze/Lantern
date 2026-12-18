@@ -1,0 +1,35 @@
+#files{width:100vw;height:100vh;max-width:100vw;max-height:100vh;border:0;border-radius:0;padding:0;overflow:hidden;background:var(--paper);border-color:var(--edge);font-size:13px}
+#files[open]{display:grid;grid-template-columns:clamp(224px,23vw,330px) minmax(0,1fr);grid-template-rows:48px minmax(0,1fr) 29px}
+.fileTop,.fileBottom,#fileNav,#fileActions,#fileBar,.fileRow,#fileBody{display:flex;align-items:center;min-width:0}
+.fileTop,.fileBottom{grid-column:1/-1;padding:0 12px;gap:8px}
+.fileTop,#fileActions,#fileBar{border-bottom:1px solid var(--line)}
+#files button{padding:6px;color:var(--sub);border-radius:4px}
+#files button:hover{color:var(--ink)}
+#files .ico{width:16px;height:16px}
+#fileHost,#fileName,#fileMessage,.fileRow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#fileHost{width:calc(clamp(224px,23vw,330px) - 24px);margin-left:4px;font-size:14px}
+#files input{flex:1;border-radius:4px;padding:4px 7px}
+#files input:hover,#files input:focus{background:var(--hover)}
+#filePath{font:13px Consolas,monospace;color:var(--text)}
+.fileSide,.fileMain{display:grid;grid-template-rows:42px minmax(0,1fr);min-height:0;min-width:0}
+.fileSide{background:var(--panel);border-right:1px solid var(--line)}
+#fileActions,#fileBar{padding:0 8px;gap:3px}
+#fileList{overflow:auto;padding:6px;scrollbar-width:thin}
+#fileList p{padding:0 9px;color:var(--sub)}
+.fileRow{border-radius:3px}
+.fileRow:hover{background:var(--hover)}
+.fileRow.selected{background:var(--pale)}
+#files .fileRow button:first-child{flex:1;justify-content:flex-start;color:var(--text);padding:5px 9px;background:transparent}
+#files .fileRow .glyph-folder,#files .selected button:first-child,#files #fileSave:enabled,.fileBottom .error{color:var(--active)}
+#files .fileRow .glyph-document{color:var(--sub)}
+.fileRow:not(:hover,:focus-within) button+button{opacity:0}
+#fileName{flex:1;padding-left:8px}
+#fileSearch{max-width:175px}
+#fileBody{position:relative;align-items:stretch}
+#fileEmpty{position:absolute;inset:0;display:grid;place-items:center;color:var(--sub);background:var(--paper)}
+#files #fileLines,#files #fileText{font:14px/22px Consolas,'Microsoft JhengHei UI',monospace;margin:0;padding:14px 12px;white-space:pre;tab-size:4}
+#files #fileLines{color:var(--sub);min-width:48px;text-align:right;overflow:hidden;padding-bottom:30px}
+#files #fileText{flex:1;min-width:0;resize:none;outline:none;background:transparent;border:0;color:var(--ink);caret-color:var(--active);user-select:text;scrollbar-width:thin}
+.fileBottom{border-top:1px solid var(--line);color:var(--sub);font-size:12px;justify-content:space-between}
+#fileMeta{white-space:nowrap}
+@media(max-width:790px){#worktools #focusMode,#worktools #aiButton{display:none}#fileHost{max-width:200px}}

@@ -1,0 +1,225 @@
+using System;
+using System.Linq;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Web.WebView2.Core;
+
+sealed partial class Lantern:Form {
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
+    void WindowTheme(bool dark){
+        int value=dark?1:0;
+        DwmSetWindowAttribute(Handle,20,ref value,4);
+        int color=dark?0x101010:0xfafafa;
+        DwmSetWindowAttribute(Handle,35,ref color,4);
+    }
+    readonly WebView2 view=new WebView2{Dock=DockStyle.Fill};
+    readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=16777216};
+    readonly Dictionary<string,Pty> sessions=new Dictionary<string,Pty>();
+    readonly string root=AppDomain.CurrentDomain.BaseDirectory;
+    static readonly bool test=Environment.GetCommandLineArgs().Contains("--self-test");
+    static readonly string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),test?"Lantern.SelfTest":"Lantern");
+    readonly string state=Path.Combine(home,"workspace.json");
+    static readonly bool resumeTest=test&&Environment.GetCommandLineArgs().Contains("--restore-test");
+    readonly System.Threading.AutoResetEvent dirty=new System.Threading.AutoResetEvent(false);
+    string pending;
+    System.Threading.Thread writer;
+    void SaveLoop(){
+        for(;;){
+            dirty.WaitOne();
+            if(!closing)System.Threading.Thread.Sleep(80);
+            string data=System.Threading.Interlocked.Exchange(ref pending,null);
+            if(data!=null)try{
+                File.WriteAllText(state+".tmp",data);
+                if(File.Exists(state))File.Replace(state+".tmp",state,state+".bak");
+                else File.Move(state+".tmp",state);
+            }catch(Exception ex){
+                UI(delegate{Post(new{op="error",data=ex.Message});});
+            }
+            if(closing&&pending==null)return;
+        }
+    }
+    static bool closing;
+    #pragma warning disable 0649
+    class Msg {
+        public string op,id,host,key,data,name;
+        public int cols,rows,port;
+    }
+    [STAThread] static void Main(){
+        bool first;
+        using(var mutex=new System.Threading.Mutex(true,test?"Local\\LanternTest":"Local\\LanternDesktop",out first)){
+            if(!first)return;
+            SetProcessDpiAwarenessContext((IntPtr)(-4));
+            Application.EnableVisualStyles();
+            Application.Run(new Lantern());
+        }
+    }
+    Lantern(){
+        Text="Lantern";
+        Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        ShowIcon=true;
+        var area=Screen.PrimaryScreen.WorkingArea;
+        float scale;
+        using(var graphics=System.Drawing.Graphics.FromHwnd(IntPtr.Zero))scale=graphics.DpiX/96f;
+        MinimumSize=new System.Drawing.Size(Math.Min(area.Width,(int)(640*scale)),Math.Min(area.Height,(int)(510*scale)));
+        Width=Math.Min((int)(area.Width*.91),(int)(1160*scale));
+        Height=Math.Min((int)(area.Height*.91),(int)(840*scale));
+        StartPosition=FormStartPosition.CenterScreen;
+        SetupDesktop();
+        if(test){ShowInTaskbar=false;Opacity=0;}
+        Controls.Add(view);
+        Load+=async delegate{
+            try{
+                WindowTheme(true);
+                view.DefaultBackgroundColor=System.Drawing.Color.FromArgb(20,20,20);
+                Directory.CreateDirectory(home);
+                var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(home,"Browser"));
+                await view.EnsureCoreWebView2Async(env);
+                writer=new System.Threading.Thread(SaveLoop){IsBackground=true};
+                writer.Start();
+                var web=view.CoreWebView2;
+                web.Settings.AreBrowserAcceleratorKeysEnabled=false;
+                web.Settings.AreDefaultContextMenusEnabled=false;
+                web.Settings.AreDevToolsEnabled=false;
+                web.Settings.IsStatusBarEnabled=false;
+                web.Settings.IsZoomControlEnabled=false;
+                web.SetVirtualHostNameToFolderMapping("lantern.invalid",Path.Combine(root,"ui"),CoreWebView2HostResourceAccessKind.Deny);
+                string url="https://lantern.invalid/index.html";
+                web.NavigationStarting+=(s,e)=>{e.Cancel=e.Uri!=url;};
+                web.NewWindowRequested+=(s,e)=>{e.Handled=true;};
+                web.WebMessageReceived+=(s,e)=>{
+                    if(e.Source!=url)return;
+                    try{Dispatch(json.Deserialize<Msg>(e.WebMessageAsJson));}
+                    catch(Exception ex){Post(new {op="error",data=ex.Message});}
+                };
+                web.Navigate(url);
+            }catch(Exception ex){if(test)Report(ex.ToString());else MessageBox.Show(ex.Message,"Lantern");Close();}
+        };
+        FormClosing+=(sender,ev)=>{
+            if(fileDirty && MessageBox.Show(this,"遠端檔案尚未儲存，確定要放棄變更並離開？","Lantern",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){ev.Cancel=true;return;}
+            closing=true;dirty.Set();CloseDesktop();
+            foreach(var p in sessions.Values)p.Stop();
+            foreach(var c in logins.Values.ToArray())c.Shutdown();
+            if(writer!=null)writer.Join(1500);
+        };
+    }
+    void Report(string data){File.WriteAllText(Path.Combine(root,"test-result.txt"),data);}
+    void Post(object value){if(!closing)view.CoreWebView2.PostWebMessageAsJson(json.Serialize(value));}
+    void UI(Action action){try{if(!closing)BeginInvoke(action);}catch(InvalidOperationException){}}
+    static int Dimensions(Msg m){return Math.Max(20,Math.Min(600,m.cols)) | (Math.Max(5,Math.Min(200,m.rows))<<16);}
+    static bool Valid(string value,string pattern){return value!=null && Regex.IsMatch(value,@"\A"+pattern+@"\z");}
+    static string Ssh(Msg m){
+        if(!Valid(m.host,@"[a-zA-Z0-9_][a-zA-Z0-9_.@:-]{0,253}")||m.port<0||m.port>65535)throw new Exception("Invalid SSH target");
+        if(!Valid(m.id,@"[0-9]+"))throw new Exception("Invalid channel");
+        if(m.op=="create"&&!Valid(m.name,@"[A-Za-z0-9_][A-Za-z0-9_-]{0,47}"))throw new Exception("Invalid session name");
+        if(m.op=="attach"&&!Valid(m.key,@"[0-9]+_\$[0-9]+_[0-9]+"))throw new Exception("Invalid tmux identity");
+        var options=" -o ForwardAgent=no -o ClearAllForwardings=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -o ConnectTimeout=10 "+
+            (m.port==0?"":"-p "+m.port+" ")+m.host;
+        if(m.op=="direct")return "-tt"+options;
+        return "-T"+options+relay;
+    }
+    static readonly string relay=Relay.Command(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"mux.py"));
+    bool fileDirty;
+    string testClipboard="";
+    void Dispatch(Msg m){
+        if(m.op=="downloadFile"){
+            byte[] file=Convert.FromBase64String(m.data);
+            if(file.Length>524288)return;
+            using(var dialog=new SaveFileDialog()){
+                dialog.FileName=String.Join("_",(m.name??"download").Split(Path.GetInvalidFileNameChars()));
+                dialog.OverwritePrompt=true;
+                if(dialog.ShowDialog(this)==DialogResult.OK)File.WriteAllBytes(dialog.FileName,file);
+            }
+            return;
+        }
+        if(m.op=="fileDirty"){fileDirty=m.data=="yes";return;}
+        if(DesktopMessage(m))return;
+        if(m.op=="theme"){WindowTheme(m.data=="dark");return;}
+        if(m.op=="unpin"){
+            Login conn;
+            if(logins.TryGetValue(Endpoint(m),out conn))conn.Unpin();
+            return;
+        }
+        if(m.op=="config"){
+            Pty.Worker(delegate{
+                var config=new SshConfig(test?home:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".ssh"));
+                if(test)config.Parse(new[]{"Host dev-api","User dev","HostName 10.0.0.12","Host web-app # inline","HostName 10.0.0.16","User alex","Host * !skip *.dev","host=DEV-API","Host \"build-node\"","HostName build.internal","User runner","Host staging-01","HostName 10.0.1.24","User dev","Host gpu-lab","HostName 10.8.0.25","User ubuntu"});
+                else config.Read();
+                UI(delegate{Post(new{op="config",names=config.names,hints=config.hints,warning=config.warning});});
+            });return;
+        }
+        if(m.op=="preview"&&test){Preview(m.name);return;}
+        if(m.op=="init"){
+            Post(new{op="init",test=test,restore=resumeTest,data=(!test||resumeTest)&&File.Exists(state)?File.ReadAllText(state):""});return;
+        }
+        if(m.op=="result"&&test){Report(m.data);Close();return;}
+        if(m.op=="save"){
+            System.Threading.Interlocked.Exchange(ref pending,m.data);
+            dirty.Set();
+            return;
+        }
+        if(m.op=="copy"){
+            if(test)testClipboard=m.data;
+            else if(!String.IsNullOrEmpty(m.data))Clipboard.SetText(m.data);
+            return;
+        }
+        if(m.op=="paste"){Post(new{op="paste",id=m.id,data=test?testClipboard:Clipboard.GetText()});return;}
+        Pty p;
+        if(m.op=="scan"||m.op=="attach"||m.op=="create"||m.op=="shell"||m.op=="direct"||m.op=="resume"){
+            string args=Ssh(m);
+            if(sessions.ContainsKey(m.id))return;
+            string path=test?Path.Combine(root,"FakeSsh.exe"):Path.Combine(Environment.SystemDirectory,"OpenSSH","ssh.exe");
+            if(m.op!="direct"){SharedStart(m,path,args);return;}
+            p=new Pty();sessions.Add(m.id,p);
+            Pty.Worker(delegate{
+                p.Run(path,args,Dimensions(m),delegate(byte[] b,int n){
+                    string data=Convert.ToBase64String(b,0,n);
+                    UI(delegate{Post(new{op="out",id=m.id,data=data});});
+                },delegate(int code,string error){
+                    UI(delegate{sessions.Remove(m.id);Post(new{op="exit",id=m.id,code=code,data=error});});
+                });
+            });
+        }else if(channels.ContainsKey(m.id)){
+            channels[m.id].Dispatch(m);
+        }else if(sessions.TryGetValue(m.id,out p)){
+            switch(m.op){
+                case "ack":p.Ack();break;
+                case "input":p.Write(m.data);break;
+                case "stop":p.Stop();break;
+                case "resize":p.Resize(Dimensions(m));break;
+            }
+        }
+    }
+    async void Preview(string name){
+        if(name=="maximized"||name=="restored"){
+            WindowState=name=="maximized"?FormWindowState.Maximized:FormWindowState.Normal;
+            await System.Threading.Tasks.Task.Delay(500);
+            // Check the actual icons Windows uses for this HWND, not just the EXE.
+            foreach(int which in new[]{0,1}){
+                var handle=SendMessage(Handle,0x007f,(IntPtr)which,IntPtr.Zero);
+                if(handle==IntPtr.Zero){Report("Window icon missing");Close();return;}
+                using(var bitmap=System.Drawing.Icon.FromHandle(handle).ToBitmap())
+                    bitmap.Save(Path.Combine(root,"window-icon"+which+".png"));
+            }
+        }
+        if(name=="narrow"||name=="wide"||name=="filesnarrow"||name=="fileswide"){
+            float dpi;
+            using(var g=CreateGraphics())dpi=g.DpiX/96f;
+            ClientSize=new System.Drawing.Size((int)((name.EndsWith("narrow")?655:1100)*dpi),(int)((name.EndsWith("narrow")?540:760)*dpi));
+            await System.Threading.Tasks.Task.Delay(350);
+        }
+        using(var stream=File.Create(Path.Combine(root,Valid(name,"[a-z]+")?name+".png":"preview.png")))
+            await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream);
+        Post(new{op="preview"});
+    }
+}
+
+
+
