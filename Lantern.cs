@@ -293,6 +293,13 @@ sealed partial class Lantern:Form {
         }
     }
     async void Preview(string name){
+        // Earlier screenshots use a fixed 1100x760 client, larger than some CI desktops.
+        if(name=="terminal"){
+            var area=Screen.FromControl(this).WorkingArea;
+            Bounds=new System.Drawing.Rectangle(area.Left+area.Width/10,area.Top+area.Height/10,
+                area.Width*8/10,area.Height*8/10);
+            await System.Threading.Tasks.Task.Delay(500);
+        }
         if(name=="maximized"||name=="restored"){
             WindowState=name=="maximized"?FormWindowState.Maximized:FormWindowState.Normal;
             await System.Threading.Tasks.Task.Delay(500);
