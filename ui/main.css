@@ -204,3 +204,17 @@ body:not(.overview) .bar{background:var(--panel)}
 #notice button{white-space:nowrap}
 #source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-height:590px){.sidegroup{padding-block:6px}.sidegroup button{padding-block:6px}.sessionTitle{padding-top:10px}}
+#reuseLabel{display:block;margin-bottom:14px;font-size:13px;color:var(--sub)}
+#quickForm label{display:block;margin-top:16px;font-size:13px;color:var(--sub)}
+#quickForm select,#quickName{display:block;color:var(--ink);background:var(--soft);border:1px solid var(--edge);border-radius:4px;padding:10px 11px;margin-top:7px;width:100%}
+#quickForm .actions button:not(.primary){font-size:13px;padding:7px 8px}
+#quickNew{margin-right:auto}
+#quickTmux{color:var(--active);font-size:13px;padding-inline:6px}
+@container(max-width:700px){.tools:has(#quickTmux:not([hidden])){flex-wrap:wrap}.tools:has(#quickTmux:not([hidden])) #modes{order:3;width:100%;margin-top:8px}.tools:has(#quickTmux:not([hidden])) .filter{margin:0 auto 0 0}}
+.tab.selected .renameButton{color:var(--sub);padding:3px;margin-right:-5px;flex:none}
+.tab.selected .renameButton:hover,.tab.selected .renameButton:focus-visible{color:var(--active);background:var(--hover)}
+.tab.selected .renameButton .ico{width:14px;height:14px}
+.tab.selected.renaming{cursor:text;gap:8px;padding-right:12px}
+.tab.renaming>:not(.dot,.tabNameInput){display:none}
+.tab .tabNameInput{width:154px;min-width:0;background:var(--hover);border:1px solid var(--active);border-radius:4px;padding:4px 7px;outline:0;color:var(--ink);user-select:text}
+.tab .tabNameInput::selection{background:#a75828;color:white}

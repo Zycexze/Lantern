@@ -68,7 +68,7 @@ function setupHome(){
   if(narrow.matches&&!e.target.closest('#toggle'))document.body.classList.add('compact')
  })
  $('back').onclick=()=>select(active)
- $('newtab').onclick=()=>openShell(current().host)
+ $('newtab').onclick=()=>quickSession(current()?.host)
  $('filter').oninput=paintHome
  $('filter').onkeydown=e=>{if(e.key==='Escape'&&$('filter').value){e.stopPropagation();$('filter').value='';paintHome()}}
  $('reload').onclick=()=>{loaded=false;paintHome();send('config')}
@@ -82,7 +82,7 @@ function setupHome(){
   marked.clear();save();showHome('mine');warn('已匯入 '+added.length+' 台主機')
  }
  window.addEventListener('keydown',e=>{
-  if(document.querySelector('dialog[open],:popover-open'))return
+  if(e.target.closest?.('#files,.tabNameInput')||document.querySelector('dialog[open],:popover-open'))return
   if(e.key==='Escape'&&narrow.matches&&!document.body.classList.contains('compact')){document.body.classList.add('compact');return}
   if(!overview)return
   if(e.key==='Escape'&&active)select(active)

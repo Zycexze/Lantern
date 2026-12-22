@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
@@ -9,10 +10,44 @@ using System.Security.Principal;
 using System.Security.AccessControl;
 
 sealed partial class Lantern {
+    // A limit per relay record, independent of the total file size.
+    static IEnumerable<string> Frames(TextReader reader,int limit){
+        var block=new char[32768];
+        var line=new StringBuilder();
+        int n;
+        while((n=reader.Read(block,0,block.Length))>0){
+            int start=0;
+            while(start<n){
+                int end=Array.IndexOf(block,'\n',start,n-start);
+                int count=(end<0?n:end)-start;
+                if(count>limit-line.Length)throw new InvalidDataException();
+                line.Append(block,start,count);
+                if(end<0)break;
+                if(line.Length>0&&line[line.Length-1]=='\r')line.Length--;
+                yield return line.ToString();
+                if(line.Capacity>131072)line=new StringBuilder();
+                else line.Clear();
+                start=end+1;
+            }
+        }
+        if(line.Length!=0)throw new InvalidDataException();
+    }
     readonly Dictionary<string,Login> logins=new Dictionary<string,Login>();
     readonly Dictionary<string,Login> channels=new Dictionary<string,Login>();
     static string Endpoint(Msg m){return m.host+"|"+m.port;}
     sealed class Login {
+        // Only classify the SSH console. Terminal output travels on a separate
+        // pipe. Never forward a raw console transcript to diagnostic storage.
+        static readonly Regex faults=new Regex(
+            @"timeout, server [^\r\n]*? not responding|connection timed out|operation timed out|connection reset by peer|connection reset|connection closed by remote host|closed by remote host|connection closed|received disconnect|broken pipe|connection refused|no route to host|network is unreachable|could not resolve hostname|host key verification failed|permission denied",
+            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        string tail="";
+        string Failure(){
+            var matches=faults.Matches(Regex.Replace(tail,@"\x1B\[[0-?]*[ -/]*[@-~]",""));
+            if(matches.Count==0)return "unknown";
+            string reason=matches[matches.Count-1].Value.ToLowerInvariant();
+            return reason.StartsWith("timeout, server")?"server not responding":reason;
+        }
         readonly Lantern app;
         readonly string endpoint;
         readonly Pty tty=new Pty();
@@ -35,7 +70,7 @@ sealed partial class Lantern {
             idle.Tick+=delegate{Shutdown();};
         }
         void Send(string line){
-            if(!closed&&!outgoing.TryAdd(line))End(255,"");
+            if(!closed&&!outgoing.TryAdd(line))End(255,"","queue");
         }
         internal void Add(Msg m){
             idle.Stop();
@@ -68,16 +103,23 @@ sealed partial class Lantern {
                         }catch(IOException){}catch(ObjectDisposedException){}
                     });
                     using(var reader=new StreamReader(pipe,Encoding.ASCII,false,32768,true)){
-                        string frame;
-                        while(!closed&&(frame=reader.ReadLine())!=null){
+                        foreach(string frame in Frames(reader,8*1024*1024)){
+                            if(closed)break;
                             var f=frame.Split(new[]{' '},3);
-                            if(f.Length!=3)continue;
-                            if(f[1]=="O"){
-                                while(!closed&&!credits.WaitOne(100)){}
-                            }
-                            app.UI(delegate{if(f[1]=="O")Ack();Receive(f);});
+                            if(f.Length!=3||f[0].Length>16||!Valid(f[0],"[0-9]+")||
+                               !Valid(f[1],"READY|[OFMPHRX]"))continue;
+                            if(f[1]=="O"&&f[2].Length>65536)throw new InvalidDataException();
+                            int cost=1+(frame.Length-1)/262144;
+                            for(int i=0;i<cost&&!closed;i++)while(!closed&&!credits.WaitOne(100)){}
+                            if(closed)break;
+                            app.UI(delegate{
+                                try{Receive(f);}
+                                finally{credits.Release(cost);}
+                            });
                         }
                     }
+                }catch(InvalidDataException){
+                    app.UI(delegate{End(1,"遠端訊息過大或不完整，已停止連線","protocol");});
                 }catch(IOException){}catch(ObjectDisposedException){}
                 finally{finished.Set();}
             });
@@ -85,13 +127,16 @@ sealed partial class Lantern {
                 tty.Run(Path.Combine(app.root,"Transport.exe"),address,120|(32<<16),
                     delegate(byte[] b,int count){
                         var data=Convert.ToBase64String(b,0,count);
+                        var fragment=Encoding.UTF8.GetString(b,0,count);
                         app.UI(delegate{
+                            tail+=fragment;
+                            if(tail.Length>4096)tail=tail.Substring(tail.Length-4096);
                             if(!closed&&!ready&&owner!=null)app.Post(new{op="out",id=owner,data=data});
                             tty.Ack();
                         });
                     },delegate(int code,string error){
                         finished.WaitOne(1200);
-                        app.UI(delegate{End(code==0?255:code,error);});
+                        app.UI(delegate{End(code==0?255:code,error,tty.StopReason??(!String.IsNullOrEmpty(error)?"local":Failure()),code);});
                     });
             });
         }
@@ -99,7 +144,7 @@ sealed partial class Lantern {
             if(closed)return;
             var id=f[0];
             if(id=="0"&&f[1]=="READY"&&!ready){
-                ready=true;owner=null;
+                ready=true;owner=null;tail="";
                 foreach(string request in requests.Values)Send(request);
                 foreach(string resize in pendingSizes.Values)Send(resize);
                 pendingSizes.Clear();
@@ -113,10 +158,9 @@ sealed partial class Lantern {
                 app.Post(new{op="event",id=id,name=f[1],data=f[2]});
             int code;
             if(f[1]=="X"&&Int32.TryParse(f[2],out code)){
-                Remove(id);app.Post(new{op="exit",id=id,code=code,data=""});
+                Remove(id);app.Post(new{op="exit",id=id,code=code,data="",reason="channel"});
             }
         }
-        void Ack(){try{credits.Release();}catch(SemaphoreFullException){}}
         void Remove(string id){
             requests.Remove(id);pendingSizes.Remove(id);app.channels.Remove(id);
             if(requests.Count==0&&!choosing)idle.Start();
@@ -131,7 +175,7 @@ sealed partial class Lantern {
             if(m.op=="pulse"&&ready&&Valid(m.data,"[ma-]{1,2} [0-9]{1,16}"))Send(m.id+" pulse "+m.data);
             if(m.op=="hooks"&&ready&&Valid(m.data,"(codex|claude) (on|off)"))Send(m.id+" hooks "+m.data);
             if(m.op=="stop"){
-                if(!ready&&m.id==owner){End(255,"");return;}
+                if(!ready&&m.id==owner){End(255,"","cancel");return;}
                 if(ready)Send(m.id+" stop");
                 Remove(m.id);
             }else if(m.op=="input"){
@@ -143,12 +187,12 @@ sealed partial class Lantern {
                 if(ready)Send(resize);else pendingSizes[m.id]=resize;
             }
         }
-        internal void End(int code,string error){
+        internal void End(int code,string error,string reason,int? transportCode=null){
             if(closed)return;
             Shutdown();
             foreach(string id in requests.Keys){
                 app.channels.Remove(id);
-                app.Post(new{op="exit",id=id,code=code,data=error});
+                app.Post(new{op="exit",id=id,code=code,data=error,reason=reason,transportCode=transportCode,affected=requests.Count});
             }
         }
         internal void Shutdown(){

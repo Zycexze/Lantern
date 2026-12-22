@@ -11,13 +11,22 @@ async function selfTest(){
  const screen=r=>{let b=r.term.buffer.active;return Array.from({length:b.length},(_,i)=>b.getLine(i).translateToString(true)).join('\n')}
  try{
   if(restoreTest){
+   if(!connectionEvents.some(e=>e.sid===order[0]&&e.reason==='connection reset by peer'))throw Error('lost connection history')
    await wait('restore',()=>order.length===4&&runtime.get(order[0]).state==='paused'&&order.slice(1).every(id=>runtime.get(id).state==='live'))
    if(active!==order[2]||current().host.host!=='web-app')throw Error('wrong restored focus')
    if(leafIds(layout).length!==2||!byId(order[0]).pin||byId(order[0]).alias!=='部署'||byId(order[0]).note!=='後端')throw Error('saved metadata/layout')
-   send('result',{data:'PASS restart, persisted panes, notes, pin, order, active tab, paused session, auto-attach'})
+   await wait('restart editor',()=>$('fileText')?.value.includes('npm ci')&&$('fileFilter').value==='README')
+   send('result',{data:'PASS explorer memory, restart, persisted panes, notes, pin, order, active tab, paused session, auto-attach'})
    return
   }
   await wait('config',()=>loaded&&aliases.length===5)
+  const firstBlock={size:2,version:'1',data:'QUI='}
+  if(validateFileBlock(firstBlock,0)!==2)throw Error('valid block rejected')
+  for(const change of [{version:'2'},{size:3,data:'QUJD'},{data:'QQ=='},{data:'QUI!'},{size:-1}]){
+   let rejected=false
+   try{validateFileBlock({...firstBlock,...change},0,firstBlock)}catch{rejected=true}
+   if(!rejected)throw Error('invalid file block accepted')
+  }
   if(aliases.join(',')!=='dev-api,web-app,build-node,staging-01,gpu-lab')throw Error('wrong aliases')
   let captured=false
   bridge.addEventListener('message',e=>{if(e.data.op==='preview')captured=true})
@@ -35,31 +44,109 @@ async function selfTest(){
   $('filter').value='dev-api';paintHome();$('all').click()
   $('filter').value='web-app';paintHome();$('all').click();$('batch').click()
   if(hosts.length!==2||links.size!==0)throw Error('import side effect')
+  function assertNone(){
+   if(found.some(x=>x.box.checked)||$('pickall').checked||$('pickall').indeterminate||!$('import').disabled||$('picked').textContent!=='已選 0 / '+found.length)throw Error('unexpected tmux selection')
+  }
   for(const h of ['dev-api','web-app']){
    $('overview').click()
    Array.from(document.querySelectorAll('.hostrow')).find(row=>row.querySelector('strong').textContent===h).click()
-   await wait('scan '+h,()=>!$('import').disabled&&found.length===2)
+   await wait('scan '+h,()=>found.length===2)
+   assertNone();$('pickall').click()
    $('import').click()
    await wait('attach '+h,()=>[...runtime.values()].every(r=>r.state==='live'))
   }
   if(order.length!==4)throw Error('wrong count')
   const four={host:'four',port:0,sessions:[]}
   manage(four)
-  await wait('4 tmux scan',()=>!$('import').disabled&&found.length===4)
+  await wait('4 tmux scan',()=>found.length===4)
+  assertNone()
+  found[0].box.click()
+  if($('import').disabled||!$('pickall').indeterminate)throw Error('manual selection')
+  $('rescan').click()
+  await wait('clear selection on rescan',()=>found.length===4)
+  assertNone()
   await capture('chooser')
+  $('pickall').click()
   const pid=scan.raw.match(/process \d+/)[0]
   $('import').click()
   openShell(four)
   await wait('share scan+4+shell',()=>four.sessions.length===5&&four.sessions.every(s=>screen(runtime.get(s.id)).includes(pid)))
+  const manual=current(),shellName=manual.s.name
+  const manualEvent=attached=>receiveEvent(manual,{name:'M',data:btoa(JSON.stringify({
+   at:Date.now()/1000,user:'test',tmux:[{key:'123_$6_666',name:'manual',clients:attached?1:0},{key:'123_$7_777',name:'background',clients:0}],
+   sessions:{[manual.id]:{attached:attached?{key:'123_$6_666',name:'manual'}:null,cwd:'/work'}}
+  }))})
+  manualEvent(true)
+  if(manual.s.shell||manual.s.key!=='123_$6_666'||manual.s.name!=='manual'||document.querySelector('.remoteTmux')||tree.textContent.includes('background'))throw Error('manual tmux mapping')
+  manualEvent(false)
+  if(!manual.s.shell||manual.s.key||manual.s.name!==shellName)throw Error('manual tmux detach')
+  $('overview').click()
+  $('start').click()
+  $('reuseHost').value='0';$('reuseHost').dispatchEvent(new Event('change'))
+  if($('address').value!=='dev-api'||!$('hostform').querySelector('.fields').hidden)throw Error('reuse host')
+  dlg.close();await new Promise(resolve=>setTimeout(resolve,100))
+  $('quickTmux').click()
+  if($('quickHost').options.length!==3||$('quickHost').selectedOptions[0].text!=='four')throw Error('quick host')
+  $('quickName').value='quick-api'
+  await capture('quicktmux')
+  $('quickForm').requestSubmit()
+  await wait('quick create',()=>current()?.s.key==='123_$9_999'&&current()?.state==='live'&&screen(current()).includes(pid))
+  if(current().host!==four||current().s.name!=='quick-api')throw Error('quick session mismatch')
+  await capture('tmuxside')
   for(const s of [...four.sessions])closeTab(s.id)
   hosts=hosts.filter(h=>h!==four)
   select(order[2])
-  const a=runtime.get(order[0]),b=runtime.get(order[2]),old=a.id
+  const a=runtime.get(order[0]),b=runtime.get(order[2])
+  step='inline rename'
+  const renameKey=key=>document.querySelector('.tabNameInput').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
+  const originalName=b.s.name
+  document.querySelector('.tab.selected .renameButton').click()
+  document.querySelector('.tabNameInput').value='測試名稱'
+  render()
+  await capture('renaming')
+  renameKey('Enter')
+  if(b.s.alias!=='測試名稱'||b.s.name!==originalName||!tree.textContent.includes('測試名稱'))throw Error('rename failed')
+  document.querySelector('.tab.selected .renameButton').click()
+  document.querySelector('.tabNameInput').value='cancel'
+  renameKey('Escape')
+  if(b.s.alias!=='測試名稱')throw Error('rename cancel')
+  document.querySelector('.tab.selected .renameButton').click()
+  document.querySelector('.tabNameInput').value=''
+  renameKey('Enter')
+  if(titleOf(b.s)!==originalName)throw Error('rename reset')
   step='Zhuyin event order'
   b.term.focus()
   const input=b.term.textarea,received=[]
   const listener=b.term.onData(v=>received.push(v))
   const dispatch=(type,data)=>input.dispatchEvent(new CompositionEvent(type,{bubbles:true,data}))
+  const enter=(keys={})=>input.dispatchEvent(new KeyboardEvent('keydown',{
+   key:'Enter',code:'Enter',keyCode:13,bubbles:true,cancelable:true,...keys}))
+  await new Promise(done=>b.term.write('\x1b[?2004l',done))
+  enter({shiftKey:true});enter({ctrlKey:true,code:'NumpadEnter'});enter()
+  await new Promise(done=>b.term.write('\x1b[?2004h',done))
+  enter({ctrlKey:true});enter({shiftKey:true,keyCode:229,key:'Process'})
+  enter({shiftKey:true,repeat:true})
+  dispatch('compositionstart','')
+  enter({shiftKey:true,isComposing:true});enter({ctrlKey:true})
+  dispatch('compositionend','')
+  await new Promise(done=>b.term.write('\x1b[?2004l',done))
+  if(received.join('|')!=='\n|\n|\r|\x1b[200~\n\x1b[201~|\x1b[200~\n\x1b[201~')throw Error('modified Enter '+JSON.stringify(received))
+  received.length=0
+  const preview=b.term.element.querySelector('.composition-view')
+  const caret=()=>preview.querySelector('.ime-marker')
+  input.value='old'
+  dispatch('compositionstart','')
+  dispatch('compositionupdate','注音選字')
+  input.value+='注音選字'
+  input.setSelectionRange(4,4)
+  await wait('Zhuyin visible caret',()=>caret()?.offsetWidth===2&&caret().previousSibling?.textContent==='注')
+  const firstX=caret().offsetLeft
+  input.setSelectionRange(6,6)
+  await wait('Zhuyin caret move',()=>caret().offsetLeft>firstX)
+  input.setSelectionRange(5,7)
+  await wait('Zhuyin highlight',()=>caret().textContent==='選字'&&caret().offsetWidth>2)
+  dispatch('compositionend','')
+  if(preview.classList.contains('active')||received.length)throw Error('Zhuyin cancel')
   for(const text of ['測試','注音','注音','']){
    input.dispatchEvent(new KeyboardEvent('keydown',{keyCode:229,key:'Process',bubbles:true}))
    dispatch('compositionstart','')
@@ -88,6 +175,95 @@ async function selfTest(){
   shortcut('c')
   clipListener.dispose()
   if(clipData.join('|')!=='貼上OK|貼上OK|\x03')throw Error('clipboard routing '+JSON.stringify(clipData))
+  step='mouse selection then immediate paste'
+  const originalAuto=prefs.autoCopy
+  prefs.autoCopy=true
+  const dragText=(shiftKey=false,remote='')=>{
+   const term=b.term,screenBox=term.element.querySelector('.xterm-screen')
+   const bounds=screenBox.getBoundingClientRect()
+   const clientY=bounds.top+(term.buffer.active.cursorY+.5)*bounds.height/term.rows
+   const events=remote==='click'?[['mousedown',0],['mouseup',0]]:[['mousedown',0],['mousemove',6],['mouseup',6]]
+   for(const [type,col] of events){
+    screenBox.dispatchEvent(new MouseEvent(type,{detail:1,shiftKey,altKey:remote==='alt',view:window,bubbles:true,cancelable:true,
+     clientX:bounds.left+(col+.1)*bounds.width/term.cols,clientY,button:0,buttons:type==='mouseup'?0:1}))
+   }
+   if(!remote&&term.getSelection()!=='選取AB')throw Error('mouse selected '+JSON.stringify(term.getSelection()))
+  }
+  const pasted=[],pasteWatch=b.term.onData(data=>pasted.push(data))
+  await wait('previous paste echoed',()=>screen(b).includes('received 貼上OK'))
+  await new Promise(done=>b.term.write('\r\n選取AB',done))
+  send('copy',{data:'old clipboard'})
+  dragText()
+  shortcut('v')
+  await wait('paste on release',()=>pasted.length>=1)
+  if(pasted[0]!=='選取AB')throw Error('old clipboard pasted')
+  await wait('mouse paste echoed',()=>screen(b).includes('received 選取AB'))
+  b.term.clearSelection()
+  await new Promise(done=>b.term.write('\x1b[?1000h\r\n選取AB',done))
+  send('copy',{data:'old clipboard'})
+  dragText()
+  shortcut('v')
+  await wait('plain drag with mouse tracking',()=>pasted.length>=2)
+  if(pasted[1]!=='選取AB')throw Error('plain drag paste')
+  await new Promise(done=>b.term.write('\x1b[?1000l\x1b[?1002h\x1b[?1006h\r\n選取AB',done))
+  dragText()
+  if(pasted.length!==2)throw Error('drag sent to remote')
+  b.term.clearSelection()
+  dragText(true)
+  b.term.clearSelection()
+  dragText(false,'click')
+  if(pasted.length!==4||!pasted[2].endsWith('M')||!pasted[3].endsWith('m'))throw Error('remote click '+JSON.stringify(pasted))
+  dragText(false,'alt')
+  if(pasted.length!==7||!pasted[6].endsWith('m'))throw Error('remote drag '+JSON.stringify(pasted))
+  pasted.splice(2)
+  const wheelSelect=async alt=>{
+   const t=b.term,el=t.element.querySelector('.xterm-screen'),rect=el.getBoundingClientRect()
+   const event=(type,col,deltaY=0)=>{
+    const C=type==='wheel'?WheelEvent:MouseEvent
+    el.dispatchEvent(new C(type,{view:window,bubbles:true,cancelable:true,buttons:type==='mouseup'?0:1,
+     button:0,detail:1,clientX:rect.left+(col+.1)*rect.width/t.cols,clientY:rect.top+rect.height/t.rows/2,deltaY}))
+   }
+   const before=t.buffer.active.viewportY
+   event('mousedown',6);event('mousemove',0);event('wheel',0,-100)
+   if(alt){
+    await wait('tmux selection history',()=>t.element.querySelector('.selectionHistory .xterm-selection div'))
+   }else if(t.buffer.active.viewportY!==before-3||!t.getSelection().includes('local A'))throw Error('local scroll selection '+t.getSelection())
+   event('wheel',0,100)
+   if(!alt&&t.buffer.active.viewportY!==before)throw Error('reverse scroll selection')
+   event('wheel',0,-100)
+   event('mouseup',0)
+   if(pasted.length!==2||t.element.querySelector('.selectionHistory'))throw Error('wheel leaked')
+   if(alt){
+    shortcut('v')
+    await wait('paste scroll selection',()=>pasted.length===3)
+    if(pasted.pop()!=='history A\rhistory B\rhistory C\ranchor')throw Error('tmux scroll clipboard')
+   }
+  }
+  await new Promise(done=>b.term.write('\x1b[?1049h\x1b[Hanchor',done))
+  const savedRequest=requestSelectionHistory
+  let delayedSeq
+  requestSelectionHistory=(_,seq)=>{delayedSeq=seq;return true}
+  const dragEl=b.term.element.querySelector('.xterm-screen')
+  dragEl.dispatchEvent(new MouseEvent('mousedown',{detail:1,buttons:1,bubbles:true}))
+  dragEl.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,buttons:1,bubbles:true,cancelable:true}))
+  dragEl.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}))
+  requestSelectionHistory=savedRequest
+  b.historyReply({seq:delayedSeq,history:['late']})
+  if(!delayedSeq||b.term.element.querySelector('.selectionHistory'))throw Error('late history')
+  await wheelSelect(true)
+  await new Promise(done=>b.term.write('\x1b[?1049l\r\nlocal A\r\nlocal B\r\nlocal C\r\nanchor'+'\r\n'.repeat(b.term.rows-1),done))
+  await wheelSelect(false)
+  b.term.scrollToBottom()
+  await new Promise(done=>b.term.write('\x1b[?1002l\x1b[?1006l',done))
+  b.term.clearSelection()
+  prefs.autoCopy=false
+  await new Promise(done=>b.term.write('\r\n選取AB',done))
+  send('copy',{data:'external text'})
+  dragText()
+  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Process',keyCode:229,code:'KeyV',ctrlKey:true,bubbles:true,cancelable:true}))
+  await wait('manual clipboard',()=>pasted.length>=3)
+  if(pasted.join('|')!=='選取AB|選取AB|external text')throw Error('manual copy preference')
+  b.term.clearSelection();pasteWatch.dispose();prefs.autoCopy=originalAuto
   findOpen();$('needle').value='注音';searchText()
   if(!b.term.hasSelection())throw Error('search')
   clearFind();b.term.clearSelection()
@@ -139,8 +315,25 @@ async function selfTest(){
   select(order[2]);b.term.input('marker\r')
   await wait('input routing',()=>screen(b).includes('web-app received marker')&&screen(a).includes('background line 999'))
   if(screen(a).includes('marker'))throw Error('wrong tab')
-  select(order[0]);a.term.input('drop\r')
-  await wait('reconnect',()=>a.state==='live'&&a.id!==old)
+  select(order[0])
+  const beforeDrop=a.id
+  a.term.input('silent-drop\r')
+  await wait('silent reconnect',()=>a.state==='live'&&a.id!==beforeDrop)
+  if(!connectionEvents.some(e=>e.sid===a.s.id&&e.reason==='unknown'&&e.code===255))throw Error('unclassified exit')
+  const probeHost={}
+  recordProbe(probeHost,1000);recordProbe(probeHost,4000);recordProbe(probeHost,7000)
+  if(probeSummary(probeHost,7100).missed!==2)throw Error('missed probes')
+  pulse(a.host)
+  await wait('probe reply',()=>probeSummary(a.host).ms!=null)
+  const beforeReset=a.id
+  a.term.input('drop\r')
+  await wait('reconnect',()=>a.state==='live'&&a.id!==beforeReset)
+  $('diagnose').click()
+  const report=$('connectionList').textContent
+  if(!report.includes('connection reset by peer')||!report.includes('第 1 次重連成功')||!report.includes('最近回應'))throw Error('diagnostics '+report.slice(0,230))
+  if(localStorage.getItem(historyKey).includes('private-test-endpoint'))throw Error('diagnostic privacy')
+  await capture('diagnostics')
+  $('connections').close()
   if(!screen(b).includes('web-app received marker'))throw Error('lost other tab')
   pause(a.s);restore()
   if(a.state!=='paused')throw Error('paused was resumed')
@@ -148,16 +341,89 @@ async function selfTest(){
   hosts.push(h);openSession(h.sessions[0])
   await wait('missing',()=>current().state==='missing')
   await capture('missing')
+  $('diagnose').click()
+  $('clearConnections').click()
+  if(connectionEvents.some(e=>e.sid===active)||!connectionEvents.some(e=>e.sid===a.s.id))throw Error('diagnostic clear scope')
+  $('connections').close()
   closeTab(active);hosts.pop();select(order[2])
   const packet=(name,data)=>receiveEvent(b,{name,data:btoa(JSON.stringify(data))})
   $('filesButton').click()
   await wait('list remote files',()=>document.querySelector('.fileRow'))
+  function checkRight(){
+   const side=document.querySelector('#files .fileSide').getBoundingClientRect()
+   if(Math.abs(side.right-innerWidth)>2||Math.abs(side.left-$('stage').getBoundingClientRect().right)>2)throw Error('explorer alignment')
+  }
+  checkRight();await capture('explorer')
   document.querySelector('.fileRow [title="README.md"]').click()
   await wait('open remote file',()=>$('fileText').value.includes('npm ci'))
-  await capture('filesnarrow');await capture('fileswide');await capture('files')
+  const view=document.querySelector('.filePreview'),flip=document.querySelector('.previewToggle')
+  if(view.hidden||view.querySelector('h1')?.textContent!=='Web App'||!view.querySelector('pre'))throw Error('Markdown preview '+view.textContent)
+  const sample=node('div')
+  renderMarkdown(sample,'|a|b|\n|---|---|\n|1|2|\n\n- **bold**\n\n<script>throw 1</script>\n\n![pic](https://example.invalid/pic)')
+  if(!sample.querySelector('td')||!sample.querySelector('strong')||sample.querySelector('script,img'))throw Error('Markdown safety')
+  previewTable(sample,'name,qty\n"a,b",2',',')
+  if(!sample.textContent.includes('a,b')||!prettyJSON('{"id":1234567890123456789}').includes('1234567890123456789'))throw Error('data preview')
+  const demo=node('div')
+  demo.innerHTML='<div id="fileBar"><button id="fileSave"></button></div><div id="fileBody"><textarea id="fileText"></textarea></div>'
+  const picture=fileViewer(demo,()=>{},()=>{})
+  picture.open('test.png',decodeBytes('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))
+  await picture.view.querySelector('img').decode();picture.reset()
+  await capture('filesnarrow');checkRight();await capture('fileswide');checkRight();await capture('files')
+  flip.click();if(!view.hidden)throw Error('source mode')
   $('fileText').value+='測試';$('fileText').dispatchEvent(new Event('input'))
+  flip.click();if(!view.textContent.includes('測試'))throw Error('draft preview')
+  flip.click()
+  if($('stage').clientHeight<100||!b.box.clientWidth)throw Error('terminal hidden')
+  $('fileFilter').value='read';$('fileFilter').dispatchEvent(new Event('input'))
+  $('fileText').setSelectionRange(4,8);$('fileText').scrollTop=40
+  const scroll=$('fileText').scrollTop
+  const checkDraft=()=>{
+   if(!$('fileText')?.value.endsWith('測試')||$('fileSave').disabled||$('fileFilter').value!=='read'||$('fileText').selectionStart!==4||$('fileText').scrollTop!==scroll)throw Error('lost file state')
+  }
+  $('filesButton').click()
+  if(!document.querySelector('.tab.selected.unsaved')||!$('filesButton').classList.contains('unsaved'))throw Error('missing draft indicator')
+  $('filesButton').click();checkDraft()
+  select(order[1])
+  if($('files'))throw Error('file session leak')
+  $('filesButton').click()
+  await wait('second explorer',()=>document.querySelector('.fileRow'))
+  if($('fileText').value)throw Error('cross-host draft')
+  $('filesButton').click();select(b.s.id);checkDraft()
+  showHome('mine');select(b.s.id);checkDraft()
+  $('fileFilter').value='';$('fileFilter').dispatchEvent(new Event('input'))
+  document.querySelector('[title="刪除 README.md"]').click()
+  if(!$('fileMessage').textContent.includes('未儲存'))throw Error('dirty delete')
   $('fileSave').click()
   await wait('save file',()=>$('fileMessage').textContent.includes('已儲存'))
+  const drop=(el,...names)=>{
+   const dataTransfer=new DataTransfer()
+   for(const name of names)dataTransfer.items.add(new File(['hello'],name))
+   for(const type of ['dragover','drop']){
+    if(el.dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true})))throw Error(type+' not handled')
+   }
+  }
+  drop($('fileText'),'甲.txt','乙.txt')
+  await wait('multiple file drop',()=>document.querySelector('[title="甲.txt"]')&&document.querySelector('[title="乙.txt"]'))
+  drop(document.querySelector('.fileRow [title="src"]'),'in.txt')
+  await wait('folder drop',()=>document.querySelector('[title="src/in.txt"]'))
+  const mockDir=(name,children)=>({name,isDirectory:true,createReader(){
+   const batches=children.map(child=>[child])
+   return {readEntries:ok=>ok(batches.shift()||[])}
+  }})
+  const folder=mockDir('資料',[mockDir('empty',[]),mockDir('inner',[new File([new Uint8Array(524291)],'large.bin')])])
+  $('files').ondrop({preventDefault(){},target:$('fileList'),dataTransfer:{types:['Files'],items:[{kind:'file',webkitGetAsEntry:()=>folder}]}})
+  await wait('recursive multi-batch folder upload',()=>document.querySelector('[title="資料/empty"]')&&document.querySelector('[title="資料/inner/large.bin"]'))
+  document.querySelector('[title="下載 資料/inner/large.bin"]').click()
+  await wait('native download',()=>$('fileMessage').textContent.includes('已下載'))
+  const nativeConfirm=window.confirm
+  try{
+   window.confirm=()=>false
+   document.querySelector('[title="刪除 甲.txt"]').click()
+   if(!document.querySelector('[title="甲.txt"]'))throw Error('cancel delete')
+   window.confirm=msg=>msg.includes('/work/web-app/甲.txt')
+   document.querySelector('[title="刪除 甲.txt"]').click()
+   await wait('confirmed deletion',()=>!document.querySelector('[title="甲.txt"]')&&$('fileMessage').textContent.includes('已刪除'))
+  }finally{window.confirm=nativeConfirm}
   document.querySelector('#files .glyph-close').parentNode.click()
   aiDialog(b)
   const sid='aaaa1234-1111-2222-3333-eeeeeeeeeeee'
@@ -177,7 +443,10 @@ async function selfTest(){
   await wait('resume',()=>current().s.key==='122_$8_999'&&current().state==='live')
   closeTab(active)
   split(order[1],order[2],'x');await capture('split')
-  send('result',{data:'PASS remote files, AI discovery, Zhuyin, search, float/dock, split, AI events/resume, stats, 4 PTYs '+original+' -> '+expanded+' -> '+original+', shared login, routing, reconnect, pause. JS switch p95 ms '+times.sort((a,b)=>a-b)[189].toFixed(2)})
+  $('filesButton').click()
+  if(!$('fileText')?.value.includes('npm ci'))throw Error('missing cached editor')
+  $('fileFilter').value='README';$('fileFilter').dispatchEvent(new Event('input'));save()
+  send('result',{data:'PASS immediate mouse paste and manual clipboard, empty tmux picker, rescan, sidebar, quick create and manual tmux, Markdown/JSON/CSV/images, recursive drop, chunked upload/download, remote files, AI discovery, Zhuyin, search, float/dock, split, AI events/resume, stats, 4 PTYs '+original+' -> '+expanded+' -> '+original+', shared login, routing, reconnect, pause. JS switch p95 ms '+times.sort((a,b)=>a-b)[189].toFixed(2)})
  }catch(e){send('result',{data:step+' '+e.stack+' '+scan?.raw+' '+current()?.raw+' '+current()?.state+' '+$('toast').textContent})}
 }
 selfTest()

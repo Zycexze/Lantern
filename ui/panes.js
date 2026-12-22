@@ -114,6 +114,7 @@ function sessionMenu(e,r){
  const entry=(key,text,fn)=>menu.append(ib(key,text,()=>{menu.hidePopover();fn()},text))
  entry('config','名稱與備註 · F2',()=>editSession(r.s))
  entry('star',r.s.pin?'取消釘選':'釘選到最前面',()=>{r.s.pin=!r.s.pin;reorder(id,id)})
+ if(!r.s.direct&&r.state==='live')entry('plus','新增 tmux 工作',()=>quickSession(r.host))
  entry('panes','分割畫面',()=>splitDialog(id))
  if(leafIds(layout).includes(id))entry('home',zoom?'還原分割':'放大分割',()=>toggleZoom(id))
  entry('side',floating.has(id)?'收回視窗':'移到獨立視窗',()=>floating.has(id)?send('dock',{id}):detach(r))
@@ -123,6 +124,58 @@ function sessionMenu(e,r){
  menu.showPopover()
  menu.style.left=Math.max(0,Math.min(e.clientX,innerWidth-menu.offsetWidth-5))+'px'
  menu.style.top=Math.max(0,Math.min(e.clientY,innerHeight-menu.offsetHeight-5))+'px'
+}
+function renameTab(tab,s){
+ if(tab.classList.contains('renaming'))return
+ const input=node('input','tabNameInput')
+ input.value=titleOf(s);input.placeholder=s.name;input.maxLength=70
+ input.setAttribute('aria-label','工作階段顯示名稱')
+ input.autocomplete='off';input.spellcheck=false
+ tab.classList.add('renaming');tab.draggable=false
+ tab.append(input)
+ lastTap.id=''
+ let finished=false
+ function finish(commit,restoreFocus){
+  if(finished)return
+  finished=true
+  if(commit){
+   const name=input.value.trim()
+   s.alias=name===s.name?'':name
+   save()
+  }
+  if(restoreFocus){
+   input.remove();render();focus()
+  }else{
+   // Wait for the click to land before replacing other tabs or toolbar buttons.
+   const repaint=()=>{if(tab.isConnected){input.remove();render()}}
+   if(pointerOutside){
+    const done=()=>{
+     window.removeEventListener('pointerup',done,true)
+     window.removeEventListener('pointercancel',done,true)
+     window.removeEventListener('blur',done)
+     setTimeout(repaint,0)
+    }
+    window.addEventListener('pointerup',done,true)
+    window.addEventListener('pointercancel',done,true)
+    window.addEventListener('blur',done)
+   }else setTimeout(repaint,0)
+  }
+  window.removeEventListener('pointerdown',outside,true)
+ }
+ let pointerOutside=false
+ function outside(e){pointerOutside=e.target!==input}
+ window.addEventListener('pointerdown',outside,true)
+ input.onclick=input.oncontextmenu=e=>e.stopPropagation()
+ input.onblur=()=>finish(true,false)
+ input.onkeydown=e=>{
+  e.stopPropagation()
+  if(e.isComposing||e.keyCode===229)return
+  if(e.key==='Enter'||e.key==='Escape'){
+   e.preventDefault();finish(e.key==='Enter',true)
+  }
+ }
+ input.focus();input.select()
+ input.scrollIntoView({block:'nearest',inline:'nearest'})
 }
 function editSession(s){
  $('original').textContent=label(owner(s))+' / '+s.name
@@ -138,10 +191,16 @@ function editSession(s){
 }
 function decorate(el,s,tab){
  const r=runtime.get(s.id)
+ el.dataset.workId=s.id
+ el.classList.toggle('unsaved',!!r?.fileDirty)
  el.title=[label(owner(s))+' / '+s.name,s.note,s.cwd||s.ai?.cwd,stateText[r?.state||'closed'],!r?.unresolved&&s.ai?.state&&aiLabel(s.ai)].filter(Boolean).join('\n')
  el.addEventListener('click',e=>{
-  if(e.target.closest('button'))return
-  if(doubleTap((tab?'tab:':'item:')+s.id)){e.stopImmediatePropagation();editSession(s)}
+  if(e.target.closest('button,input'))return
+  if(doubleTap((tab?'tab:':'item:')+s.id)){
+   e.stopImmediatePropagation()
+   if(tab&&s.id===active)renameTab(el,s)
+   else editSession(s)
+  }
  },true)
  el.oncontextmenu=e=>{e.preventDefault();r?sessionMenu(e,r):editSession(s)}
  if(s.pin)el.prepend(icon('pin'))
@@ -176,12 +235,15 @@ function childEvent(m){
  const msg=JSON.parse(m.data)
  if(msg.op==='ready'){
   layout=without(layout,m.id);zoom='';floating.add(m.id);detaching.delete(m.id)
-  mirror(r,{snapshot:r.serializer.serialize({scrollback:500}),cols:r.term.cols,rows:r.term.rows,options:termOptions()})
+  mirror(r,{snapshot:r.serializer.serialize({scrollback:500}),cols:r.term.cols,rows:r.term.rows,options:termOptions(),autoCopy:!!prefs.autoCopy})
   if(active===m.id){const next=order.find(k=>!floating.has(k));if(next)select(next);else render()}
  }else if(msg.op==='resize'&&floating.has(m.id))r.term.resize(msg.cols,msg.rows)
  else if(msg.op==='input'&&r.state==='live'&&floating.has(m.id))send('input',{id:r.id,data:msg.data})
  else if(msg.op==='dock')send('dock',{id:m.id})
  else if(msg.op==='copy')send('copy',{data:msg.data})
+ else if(msg.op==='selectionHistory'&&floating.has(r.s.id)){
+  if(!requestSelectionHistory(r,msg.data))mirror(r,{historyReply:{seq:msg.data}})
+ }
  else if(msg.op==='paste'&&r.state==='live')send('paste',{id:r.id})
  else if(msg.op==='url')send('url',{data:msg.data})
 }

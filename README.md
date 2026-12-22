@@ -12,7 +12,7 @@ Here's how that workflow looks in Lantern.
 2. **Arrange your workspace.** Put the tests next to the logs, pin the tab you're working in, and give it a descriptive name. Your original tmux session names stay intact.
 3. **Pick up where you left off.** Close Lantern with those tabs open. The next time you launch it, Lantern restores the tab order, split layout, and active tab. After any required authentication, it reattaches to the sessions that are still running.
 
-![Lantern's tmux picker with four sessions selected — data, logs, api, and web](docs/images/tmux.png)
+![Lantern's tmux picker showing four unselected sessions — data, logs, api, and web](docs/images/tmux.png)
 
 *The screenshots use simulated hosts and sample data. The current interface is in Traditional Chinese.*
 
@@ -33,7 +33,7 @@ Here's how that workflow looks in Lantern.
 
 ### 1. Run Lantern on Windows
 
-Version **0.6.2** is an unsigned Windows 11 x64 prototype. It requires .NET Framework 4.8, the WebView2 Runtime, and the Windows OpenSSH Client.
+Version **0.9.8** is an unsigned Windows 11 x64 prototype. It requires .NET Framework 4.8, the WebView2 Runtime, and the Windows OpenSSH Client.
 
 To build from source, install Git and run the following commands in **PowerShell 7**. The first build downloads dependencies and verifies their checksums.
 
@@ -44,7 +44,7 @@ cd Lantern
 .\bin\Lantern.exe
 ```
 
-If you already have `Lantern-Windows-x64.zip`, extract the entire archive and run `Lantern\Lantern.exe`. Keep `Transport.exe`, `mux.py`, the DLLs, and the `ui` folder alongside the executable.
+[Download Lantern for Windows x64](https://github.com/Zycexze/Lantern/releases/latest/download/Lantern-Windows-x64.zip), extract the entire archive and run `Lantern\Lantern.exe`. Keep `Transport.exe`, `mux.py`, the DLLs, and the `ui` folder alongside the executable.
 
 ### 2. Choose a host and connection mode
 
@@ -58,9 +58,14 @@ Go to **Hosts** (主機管理) → **SSH Config** and select an existing alias, 
 
 The shared modes run the bundled Python relay on the remote host over SSH. They require no background service installation or additional listening port. Native SSH uses a separate OpenSSH connection and does not provide the file explorer, AI integration, or host metrics.
 
-### 3. Attach to existing tmux sessions
+### 3. Create or attach to tmux sessions
 
-Click **tmux** next to the host and select the sessions you want. Lantern leaves sessions with other clients attached unchecked by default. Selecting one shares that terminal with the other clients. You can also enter a name to create a new session.
+**Create on a connected host.** Click **New tmux** (新增 tmux) on the Hosts page, use the + button by the tabs, or press **Ctrl + Shift + T**. The picker defaults to the current shared connection. Choose a host, type a session name, and press Enter to create and open it. You can also open a plain SSH shell or browse existing sessions from the same picker.
+
+**Start tmux from a shell.** Run `tmux new -s work` or attach to an existing session inside a shared SSH terminal. Lantern checks the remote terminal device against tmux clients about every three seconds. When a match is found, the current tab takes the session name and can reconnect to it. Detach back to the original shell to return to shell mode. Other remote sessions are available in the session picker without cluttering the sidebar. This requires the default tmux socket and access to Linux process information. Native SSH and additional SSH hops inside the terminal are outside the shared connection.
+
+
+Click **tmux** next to the host and select the sessions you want. The picker starts with no sessions selected, including after a rescan. You can select individual sessions or explicitly select all unattached sessions. Selecting an attached session shares that terminal with other clients. You can also enter a name to create a new session.
 
 - **To reconnect next time**, leave the tabs open and close the entire app.
 - **To stop reconnecting to one session**, close its tab. The remote tmux session stays available for manual attachment.
@@ -96,34 +101,59 @@ Supported events vary by version. See [Codex hooks](https://developers.openai.co
 
 ## Remote file explorer
 
-Press **Ctrl + Shift + E** or click the folder icon to open the working directory of the current shell or active tmux pane. If Lantern cannot determine the directory, it opens your remote home directory. The path bar accepts absolute paths and paths beginning with `~/`.
+Press **Ctrl + Shift + E** or click the folder icon to toggle the explorer on the right side of the workspace. Open a file to edit it above the terminal, then drag either divider to adjust the layout. Close the editor to give the terminal its full height again.
 
-![Lantern's remote file explorer with a directory listing on the left and README.md open in the editor on the right](docs/images/files.png)
+Each SSH tab remembers its directory, filter, open file, selection, scroll position, and panel dimensions. Switching tabs or hiding the explorer keeps edits in memory. An orange dot marks unsaved changes. Restarting Lantern reloads the file from the remote host when you return to that session. Save before quitting. The workspace stores paths and view settings locally, without saving drafts or remote file contents.
 
-Filter filenames, create files and folders, or upload a file from the left pane. Hover over a file to reveal its download button. Press **Ctrl + S** to save or **Esc** to return to the terminal.
+The first time you open the explorer, it follows the current shell or active tmux pane. Use the terminal icon above the file list to jump to the terminal's working directory again. If Lantern cannot determine the directory, it opens your remote home directory. The path bar accepts absolute paths and paths beginning with `~/`.
 
-- Edit one UTF-8 document at a time. Reads, saves, uploads, and downloads are limited to **512 KiB per file**. Lantern reads up to 3,000 entries per directory and displays 300 matches at a time.
+Markdown opens as a formatted document. Use **Source** (原始碼) and **Preview** (預覽) to switch views without changing the file. Preview uses your current edits. JSON is indented for display, CSV and TSV open as tables, and PNG, JPEG, GIF, WebP and BMP images open read-only. Markdown previews display embedded HTML as text and do not fetch external images.
+
+![Lantern with README.md above the terminal and the remote file explorer on the right](docs/images/files.png)
+
+- **Upload** files or whole folders from Windows File Explorer. Drop them on the current view or a highlighted subfolder. Lantern preserves nested and empty folders. An existing name blocks that item, including the entire subtree of a conflicting folder. Completed items remain if you cancel a batch.
+- **Manage files** in the right pane. Filter names, create files and folders, or hover over a file to reveal the download button. Press **Ctrl + S** to save or **Esc** to focus the terminal without closing the editor.
+- **Delete** a file, symbolic link, or folder with the trash icon or the Delete key on a focused row. For folders, review the host, full path, item counts, and total size. **Confirming permanently deletes the entire tree.** Lantern checks the tree again before deletion, skips following symbolic links, and blocks deletion if the open file inside has unsaved edits. Deletion cannot be undone and a failure may leave a partially deleted folder.
+- **Transfer large files** in 512 KiB chunks with progress and cancellation. There is no fixed transfer size cap. Make sure the destination has enough free space. An interrupted connection may leave a hidden .lantern-*.part file on the remote host.
+- Edit one UTF-8 document up to **8 MiB** at a time. Larger files can still be uploaded and downloaded. Lantern reads up to 3,000 entries per directory and displays 300 matches at a time.
 - Creating or uploading a file never overwrites an existing name. Files with mixed line endings, symbolic links, and files with multiple hard links open read-only. Binary files can be downloaded.
 - Lantern checks the remote file version before saving. If another process changed the file or the connection dropped, copy your edits before reopening the file.
 - Saving replaces the original file with a temporary file in the same directory, so you need write access to that directory. Lantern preserves ownership and ordinary permission bits. ACLs, extended attributes, and special permission bits may be lost.
 
 ## Keyboard and mouse shortcuts
 
+With **Copy on selection** (選取即複製) enabled in Preferences, drag to select text and release to copy it to the Windows clipboard. Press **Ctrl + V** to paste it into the active terminal. This also works in detached windows and when tmux enables mouse tracking. Ordinary clicks still go to the remote application. Hold **Alt** while dragging to send a drag to the remote application, for example to resize a tmux pane.
+
 | Shortcut | Action |
 | --- | --- |
 | Ctrl + Shift + K or Ctrl + Shift + P | Search hosts and sessions. Press Enter to open the first match. |
+| Ctrl + Shift + T | Create a tmux session on a connected host or open another SSH shell |
 | Ctrl + Tab | Switch between the two most recent tabs |
-| F2 or double-click a tab | Edit the display name, notes, and pin status |
+| Pencil on the active tab or double-click the tab | Rename the tab in place. Enter saves, Esc cancels, and clearing the name restores the original. The remote tmux name stays unchanged. |
+| F2 | Edit the display name, notes, and pin status |
 | Ctrl + C / Ctrl + V | Copy selected text or paste. With no selection, Ctrl + C interrupts the running command. |
+| Shift + Enter / Ctrl + Enter | Insert a newline in a multiline prompt. Lantern sends a bracketed line feed when supported, otherwise Ctrl + J. Some shells interpret Ctrl + J as submit. |
 | Ctrl + Shift + C / Ctrl + Shift + V | Copy or paste in the terminal |
 | Right-click in the terminal | Copy the selection, or paste if nothing is selected |
 | Ctrl + F | Search terminal history or the open document |
-| Ctrl + Shift + E | Open the remote file explorer |
+| Ctrl + Shift + E | Toggle the remote file explorer |
 | Ctrl + Mouse wheel | Adjust terminal font size |
 | Ctrl + Click a URL | Open the link in the default browser |
 | F11 / Esc | Enter or leave focus mode |
 
 Connection indicators use **green** for connected, **amber** for connecting or waiting to retry, **red** for a failed connection or missing session, and **gray** for paused or detached. Lantern samples host metrics every three seconds by default. You can turn monitoring off in **Preferences** (偏好設定).
+
+**Select across screens.** With copy on selection enabled, keep the left mouse button down and scroll up or down to extend or shorten the selection. Release to copy. For tmux on a shared SSH connection, Lantern requests up to 1,000 lines of available pane history on demand and shows a temporary plain-text view. Wait for the view to scroll before releasing. Zoom a split tmux pane first. Native SSH and applications without tmux history can only use locally available scrollback.
+
+## Connection diagnostics
+
+Click **連線診斷** in the bottom-right corner of a terminal to see the current tab's connection history. Each automatic retry and successful reattachment has its own timestamp. When a shared connection ends, Lantern records the most recent probe latency, consecutive unanswered probes and the number of affected channels when available.
+
+Shared sessions use the existing heartbeat, normally sent every three seconds. A probe counts as unanswered after three seconds. Round-trip time includes scheduling and remote processing. A busy server can delay replies even on a healthy network. An SSH timeout or reset alone cannot identify where the fault occurred.
+
+The report distinguishes local stops, remote session exits and recognized OpenSSH errors. An unclassified disconnect appears as **原因未明**. Native SSH tabs have no shared heartbeat or separate diagnostic output, so they provide fewer details.
+
+Lantern retains the last 300 events across tabs in local WebView2 storage. Entries use a session ID and structured event fields. They exclude raw console output, credentials, hostnames and terminal commands. Use **清除此分頁紀錄** to clear the current tab's history.
 
 ## SSH configuration and privacy
 

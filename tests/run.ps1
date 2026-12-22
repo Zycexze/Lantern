@@ -1,5 +1,9 @@
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot\.."
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:bin/Guards.exe tests\Guards.cs
+if ($LASTEXITCODE) {throw "Guard test build failed"}
+& .\bin\Guards.exe
+if ($LASTEXITCODE) {throw "Guard tests failed"}
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Web.Extensions.dll /out:bin/FakeSsh.exe tests\FakeSsh.cs
 if ($LASTEXITCODE) {throw "Test build failed"}
 Copy-Item tests/smoke.js bin/ui/smoke.js -Force

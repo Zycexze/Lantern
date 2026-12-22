@@ -82,18 +82,12 @@ sealed partial class Lantern:Form {
                 Directory.CreateDirectory(home);
                 var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(home,"Browser"));
                 await view.EnsureCoreWebView2Async(env);
+                view.AllowExternalDrop=true;
                 writer=new System.Threading.Thread(SaveLoop){IsBackground=true};
                 writer.Start();
                 var web=view.CoreWebView2;
-                web.Settings.AreBrowserAcceleratorKeysEnabled=false;
-                web.Settings.AreDefaultContextMenusEnabled=false;
-                web.Settings.AreDevToolsEnabled=false;
-                web.Settings.IsStatusBarEnabled=false;
-                web.Settings.IsZoomControlEnabled=false;
-                web.SetVirtualHostNameToFolderMapping("lantern.invalid",Path.Combine(root,"ui"),CoreWebView2HostResourceAccessKind.Deny);
                 string url="https://lantern.invalid/index.html";
-                web.NavigationStarting+=(s,e)=>{e.Cancel=e.Uri!=url;};
-                web.NewWindowRequested+=(s,e)=>{e.Handled=true;};
+                ConfigureWebView(web,url);
                 web.WebMessageReceived+=(s,e)=>{
                     if(e.Source!=url)return;
                     try{Dispatch(json.Deserialize<Msg>(e.WebMessageAsJson));}
@@ -104,11 +98,27 @@ sealed partial class Lantern:Form {
         };
         FormClosing+=(sender,ev)=>{
             if(fileDirty && MessageBox.Show(this,"遠端檔案尚未儲存，確定要放棄變更並離開？","Lantern",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){ev.Cancel=true;return;}
-            closing=true;dirty.Set();CloseDesktop();
+            CancelDownload();closing=true;dirty.Set();CloseDesktop();
             foreach(var p in sessions.Values)p.Stop();
             foreach(var c in logins.Values.ToArray())c.Shutdown();
             if(writer!=null)writer.Join(1500);
         };
+    }
+    void ConfigureWebView(CoreWebView2 web,string url){
+        web.Settings.AreBrowserAcceleratorKeysEnabled=false;
+        web.Settings.AreDefaultContextMenusEnabled=false;
+        web.Settings.AreDevToolsEnabled=false;
+        web.Settings.IsStatusBarEnabled=false;
+        web.Settings.IsZoomControlEnabled=false;
+        web.Settings.AreHostObjectsAllowed=false;
+        web.Settings.IsPasswordAutosaveEnabled=false;
+        web.Settings.IsGeneralAutofillEnabled=false;
+        web.SetVirtualHostNameToFolderMapping("lantern.invalid",Path.Combine(root,"ui"),CoreWebView2HostResourceAccessKind.Deny);
+        web.NavigationStarting+=(s,e)=>{e.Cancel=e.Uri!=url;};
+        web.FrameNavigationStarting+=(s,e)=>{e.Cancel=true;};
+        web.NewWindowRequested+=(s,e)=>{e.Handled=true;};
+        web.PermissionRequested+=(s,e)=>{e.State=CoreWebView2PermissionState.Deny;};
+        web.DownloadStarting+=(s,e)=>{e.Cancel=true;};
     }
     void Report(string data){File.WriteAllText(Path.Combine(root,"test-result.txt"),data);}
     void Post(object value){if(!closing)view.CoreWebView2.PostWebMessageAsJson(json.Serialize(value));}
@@ -128,16 +138,71 @@ sealed partial class Lantern:Form {
     static readonly string relay=Relay.Command(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"mux.py"));
     bool fileDirty;
     string testClipboard="";
-    void Dispatch(Msg m){
-        if(m.op=="downloadFile"){
-            byte[] file=Convert.FromBase64String(m.data);
-            if(file.Length>524288)return;
-            using(var dialog=new SaveFileDialog()){
-                dialog.FileName=String.Join("_",(m.name??"download").Split(Path.GetInvalidFileNameChars()));
-                dialog.OverwritePrompt=true;
-                if(dialog.ShowDialog(this)==DialogResult.OK)File.WriteAllBytes(dialog.FileName,file);
+    FileStream download;
+    string downloadTemp,downloadPath;
+    bool replaceDownload;
+    static string SuggestedName(string name){
+        string clean=String.Join("_",(name??"").Split(Path.GetInvalidFileNameChars()));
+        clean=Regex.Replace(clean,@"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]","").Trim().TrimEnd(' ','.');
+        if(clean.Length==0||clean.Length>240)return "download";
+        if(Regex.IsMatch(clean.Split('.')[0].TrimEnd(),@"\A(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])\z",
+            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))clean="_"+clean;
+        return clean;
+    }
+    void CancelDownload(){
+        try{
+            if(download!=null)download.Dispose();
+            if(downloadTemp!=null)File.Delete(downloadTemp);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        download=null;downloadTemp=null;
+    }
+    void Download(Msg m){
+        try{
+            if(m.op=="downloadStart"){
+                CancelDownload();
+                if(test)downloadPath=Path.Combine(home,Guid.NewGuid().ToString("N")+".test");
+                else using(var dialog=new SaveFileDialog()){
+                    dialog.FileName=SuggestedName(m.name);
+                    dialog.RestoreDirectory=true;
+                    dialog.DereferenceLinks=false;
+                    dialog.OverwritePrompt=true;
+                    if(dialog.ShowDialog(this)!=DialogResult.OK){
+                        Post(new{op="downloadAck",cancel=true});return;
+                    }
+                    downloadPath=dialog.FileName;
+                }
+                replaceDownload=File.Exists(downloadPath);
+                var tmp=Path.Combine(Path.GetDirectoryName(downloadPath),".lantern-"+Guid.NewGuid().ToString("N")+".part");
+                download=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                downloadTemp=tmp;
+            }else if(m.op=="downloadCancel"){
+                CancelDownload();return;
+            }else{
+                if(download==null)throw new IOException("下載已中斷");
+                if(m.data==null||m.data.Length>699052)throw new InvalidDataException("下載區塊過大");
+                byte[] bytes=Convert.FromBase64String(m.data);
+                if(bytes.Length>524288||(m.name!="last"&&bytes.Length!=524288))throw new InvalidDataException("下載區塊長度異常");
+                download.Write(bytes,0,bytes.Length);
+                if(m.name=="last"){
+                    download.Dispose();download=null;
+                    if(replaceDownload)File.Replace(downloadTemp,downloadPath,null);
+                    else File.Move(downloadTemp,downloadPath);
+                    downloadTemp=null;
+                    if(test){
+                        var data=File.ReadAllBytes(downloadPath);
+                        File.Delete(downloadPath);
+                        if(data.Length!=524291||data[524288]!=42)throw new IOException("download mismatch");
+                    }
+                }
             }
-            return;
+            Post(new{op="downloadAck"});
+        }catch(Exception ex){
+            CancelDownload();Post(new{op="downloadAck",error=ex.Message});
+        }
+    }
+    void Dispatch(Msg m){
+        if(m.op=="downloadStart"||m.op=="downloadChunk"||m.op=="downloadCancel"){
+            Download(m);return;
         }
         if(m.op=="fileDirty"){fileDirty=m.data=="yes";return;}
         if(DesktopMessage(m))return;
@@ -183,7 +248,7 @@ sealed partial class Lantern:Form {
                     string data=Convert.ToBase64String(b,0,n);
                     UI(delegate{Post(new{op="out",id=m.id,data=data});});
                 },delegate(int code,string error){
-                    UI(delegate{sessions.Remove(m.id);Post(new{op="exit",id=m.id,code=code,data=error});});
+                    UI(delegate{sessions.Remove(m.id);Post(new{op="exit",id=m.id,code=code,data=error,reason=p.StopReason??(String.IsNullOrEmpty(error)?"direct":"local")});});
                 });
             });
         }else if(channels.ContainsKey(m.id)){

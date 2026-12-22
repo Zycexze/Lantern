@@ -246,17 +246,48 @@ def sample(metrics, tracking):
     if metrics:
         result['stats']=counters()
     panes={}
-    if any('$' in target for target in targets.values()):
+    available={}
+    clients=None
+    # Match the client's actual terminal, never a name, command line or cwd.
+    if targets and shutil.which('tmux'):
+        def query(action,pattern):
+            return subprocess.check_output(['tmux',action,'-F',pattern] if action=='list-clients' else
+                ['tmux',action,'-a','-F',pattern],timeout=1,stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL).decode(errors='replace').split('\n')
         try:
-            lines=subprocess.check_output(['tmux','list-panes','-a','-F',fmt+' #{window_active}#{pane_active} #{pane_id} #{pane_pid} #{pane_current_path}'],timeout=1,stderr=subprocess.DEVNULL)
-            for line in lines.decode(errors='replace').splitlines():
-                fields=line.split(' ',4)
-                if len(fields)==5 and fields[1]=='11':
-                    panes[fields[0]]=fields[2:]
-        except Exception:
+            pattern=fmt+' #{window_active}#{pane_active} #{pane_id} #{pane_pid} #{session_attached} #{session_name}\t#{pane_current_path}'
+            for line in query('list-panes',pattern):
+                head,sep,cwd=line.partition('\t')
+                fields=head.split(' ',5)
+                if len(fields)==6 and fields[1]=='11' and sep and fields[4].isdigit():
+                    key=fields[0]
+                    panes[key]=(fields[2],fields[3],cwd)
+                    available[key]=dict(key=key,name=fields[5],clients=int(fields[4]))
+            if any('$' not in t for t in targets.values()):
+                rows=query('list-clients','#{client_tty} '+fmt)
+                clients={}
+                for row in rows:
+                    tty,_,key=row.partition(' ')
+                    if tty and key in available:
+                        clients[tty]=key
+        except subprocess.CalledProcessError as exc:
+            # When the last session exits the default server goes away.
+            if not panes and exc.returncode==1:
+                clients={}
+        except (OSError,subprocess.SubprocessError):
             pass
     for channel, target in targets.items():
         info={}
+        if '$' not in target and clients is not None:
+            try:
+                tty=os.readlink('/proc/%s/fd/0'%jobs[channel][1])
+                if tty.startswith('/dev/pts/'):
+                    attached=clients.get(tty)
+                    info['attached']=available.get(attached)
+                    if attached:
+                        target=attached
+            except OSError:
+                pass
         if '$' in target:
             if target not in panes:
                 continue
@@ -276,10 +307,36 @@ def sample(metrics, tracking):
         result['sessions'][channel]=info
     return result
 
+def selection_history(key):
+    # Resolve the client from this channel's PTY, never from a UI-supplied target.
+    tty=os.readlink('/proc/%s/fd/0'%jobs[key][1])
+    def query(*args):
+        return subprocess.check_output(['tmux',*args],timeout=2,stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL).decode(errors='replace')
+    for line in query('list-clients','-F','#{client_tty} #{pane_id} #{history_size} #{window_panes} #{window_zoomed_flag} #{scroll_position}').splitlines():
+        fields=line.split()
+        if len(fields)<5 or fields[0]!=tty or not re.fullmatch(r'%\d+',fields[1]):
+            continue
+        if fields[3]!='1' and fields[4]!='1':
+            return dict(history=[],multiple=True)
+        offset=int(fields[5]) if len(fields)>5 and fields[5].isdigit() else 0
+        count=min(1000,int(fields[2])-offset)
+        if count<=0:
+            break
+        text=query('capture-pane','-p','-t',fields[1],'-S',str(-offset-count),'-E',str(-offset-1))
+        rows=(text[:-1] if text.endswith('\n') else text).split('\n')
+        while rows and len(text)>200000:
+            rows=rows[len(rows)//4+1:]
+            text='\n'.join(rows)
+        return dict(history=rows)
+    return dict(history=[])
+
 def file_action(req,key):
     import stat, itertools
     limit=524288
     op=req['op']
+    if op=='selectionHistory':
+        return selection_history(key)
     path=req.get('path')
     if not path and op=='list':
         path=sample(False,False)['sessions'].get(key,{}).get('cwd') or str(home)
@@ -288,59 +345,149 @@ def file_action(req,key):
     if not os.path.isabs(path):
         raise ValueError('請輸入絕對路徑')
     p=pathlib.Path(path)
+    def version(s):
+        return '%s:%s:%s:%s:%s'%(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns if os.name!='nt' else 0)
     if op=='list':
         p=p.resolve(strict=True)
+        items=[]
         with os.scandir(p) as rows:
-            items=[(e.name,e.is_dir(),e.is_symlink()) for e in itertools.islice(rows,3001)]
+            for e in itertools.islice(rows,3001):
+                try:
+                    st=os.lstat(e.path)
+                    items.append((e.name,e.is_dir(),stat.S_ISLNK(st.st_mode),version(st)))
+                except OSError:
+                    items.append((e.name,False,False,None))
         return dict(path=str(p),items=items[:3000],limited=len(items)>3000)
+    if op in ('delete','previewDelete'):
+        if not p.name or p.name in ('.','..') or p.parent.resolve(strict=True)!=p.parent:
+            raise ValueError('目錄已變更，請重新整理')
+        st=p.lstat()
+        if version(st)!=req.get('version'):
+            raise ValueError('遠端項目已變更，未刪除。請重新整理後確認。')
+        if stat.S_ISDIR(st.st_mode):
+            import hashlib
+            if os.path.ismount(p) or p.resolve()==home.resolve() or p in home.resolve().parents:
+                raise ValueError('不能刪除掛載點或家目錄')
+            digest=hashlib.sha256()
+            files=dirs=size=0
+            def walk_error(error):
+                raise error
+            for base,children,names in os.walk(str(p),onerror=walk_error,followlinks=False):
+                children.sort()
+                for name in children+sorted(names):
+                    item=os.path.join(base,name)
+                    meta=os.lstat(item)
+                    digest.update(json.dumps([item,version(meta)]).encode())
+                    if stat.S_ISDIR(meta.st_mode):
+                        if meta.st_dev!=st.st_dev or os.path.ismount(item):
+                            raise ValueError('資料夾包含掛載點，無法刪除')
+                        dirs+=1
+                    else:
+                        files+=1
+                        size+=meta.st_size
+            token=digest.hexdigest()
+            if op=='previewDelete':
+                return dict(files=files,dirs=dirs,size=size,token=token)
+            if files or dirs or req.get('token'):
+                if token!=req.get('token'):
+                    raise ValueError('資料夾內容已變更，請重新確認')
+                if version(p.lstat())!=version(st):
+                    raise ValueError('資料夾已變更')
+                shutil.rmtree(str(p))
+            else:
+                p.rmdir()
+        elif op=='previewDelete':
+            raise ValueError('資料夾已變更')
+        elif stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            p.unlink()
+        else:
+            raise ValueError('無法刪除特殊檔案')
+        return {}
+    if op in ('mkdir','create','save','abort') and p.parent.resolve(strict=True)!=p.parent:
+        raise ValueError('目的地已變更，請重新整理')
     if op=='mkdir':
         p.mkdir()
         return {}
-    def version(s):
-        return '%s:%s:%s:%s:%s'%(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
     if op=='read':
         if not p.is_file():
             raise ValueError('只支援一般檔案')
         with open(p,'rb',opener=lambda name,flags:os.open(name,flags|getattr(os,'O_NONBLOCK',0))) as f:
             st=os.fstat(f.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_size>limit:
-                raise ValueError('只支援 512 KiB 以內的一般檔案')
-            data=f.read(limit+1)
-            if len(data)>limit or version(st)!=version(os.fstat(f.fileno())):
+            offset=req.get('offset',0)
+            if not stat.S_ISREG(st.st_mode) or not 0<=offset<=st.st_size:
+                raise ValueError('無法讀取此檔案')
+            if offset and version(st)!=req.get('version'):
+                raise ValueError('遠端檔案已變更，傳輸中止')
+            f.seek(offset)
+            data=f.read(limit)
+            if len(data)!=min(limit,st.st_size-offset) or version(st)!=version(os.fstat(f.fileno())):
                 raise ValueError('讀取期間檔案已改變，請重新開啟')
-        return dict(data=base64.b64encode(data).decode(),version=version(st),
+        return dict(data=base64.b64encode(data).decode(),version=version(st),size=st.st_size,
                     locked=p.is_symlink() or st.st_nlink!=1 or not os.access(p,os.W_OK))
-    if op not in ('create','save'):
+    if op not in ('create','save','abort'):
         raise ValueError('未知操作')
+    offset=req.get('offset',0)
+    part=req.get('part')
+    if part:
+        if not re.fullmatch(r'\.lantern-[a-zA-Z0-9_-]+\.part',part):
+            raise ValueError('暫存檔名無效')
+        tmp=str(p.parent/part)
+        meta=os.lstat(tmp)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or version(meta)!=req.get('stamp'):
+            raise ValueError('暫存檔已變更')
+        if op=='abort':
+            os.unlink(tmp)
+            return {}
+        if meta.st_size!=offset:
+            raise ValueError('傳輸位置不符')
+    elif offset or op=='abort':
+        raise ValueError('缺少暫存檔')
     data=base64.b64decode(req['data'],validate=True)
     if len(data)>limit:
-        raise ValueError('檔案超過 512 KiB')
+        raise ValueError('傳輸區塊過大')
     if op=='save':
         old=p.lstat()
         if version(old)!=req['version']:
             raise ValueError('遠端檔案已變更，未覆寫。請先複製修改內容，再重新開啟。')
         if not stat.S_ISREG(old.st_mode) or old.st_nlink!=1 or not os.access(p,os.W_OK):
             raise ValueError('此檔案僅供讀取')
-    fd,tmp=tempfile.mkstemp(dir=str(p.parent))
+    elif not part and os.path.lexists(str(p)):
+        raise FileExistsError('同名項目已存在，未覆寫')
+    if part:
+        fd=os.open(tmp,os.O_WRONLY|os.O_APPEND|getattr(os,'O_NOFOLLOW',0))
+        if version(os.fstat(fd))!=req['stamp']:
+            os.close(fd)
+            raise ValueError('暫存檔已變更')
+    else:
+        fd,tmp=tempfile.mkstemp(dir=str(p.parent),prefix='.lantern-',suffix='.part')
+    keep=False
     try:
-        with os.fdopen(fd,'wb') as out:
+        with os.fdopen(fd,'ab') as out:
             out.write(data)
             out.flush()
-            if op=='save':
-                if hasattr(os,'fchown'):
-                    os.fchown(out.fileno(),old.st_uid,old.st_gid)
-                os.chmod(tmp,old.st_mode&0o777)
-            os.fsync(out.fileno())
+            if not req.get('more'):
+                if op=='save':
+                    if hasattr(os,'fchown'):
+                        os.fchown(out.fileno(),old.st_uid,old.st_gid)
+                    os.chmod(tmp,old.st_mode&0o777)
+                os.fsync(out.fileno())
+        if req.get('more'):
+            stamp=version(os.lstat(tmp))
+            keep=True
+            return dict(part=os.path.basename(tmp),stamp=stamp)
         if op=='save':
             if version(p.lstat())!=req['version']:
                 raise ValueError('遠端檔案已變更，未覆寫')
             os.replace(tmp,p)
         else:
-            os.link(tmp,p)
+            try:
+                os.link(tmp,p)
+            except FileExistsError:
+                raise FileExistsError('同名項目已存在，未覆寫')
             os.unlink(tmp)
         return dict(version=version(p.stat()))
     finally:
-        if os.path.exists(tmp):
+        if not keep and os.path.exists(tmp):
             os.unlink(tmp)
 
 def file_worker(key,arg):
@@ -351,7 +498,8 @@ def file_worker(key,arg):
     if pid==0:
         try:
             os.close(read)
-            signal.alarm(15)
+            if req['op']!='delete':
+                signal.alarm(120 if req['op']=='previewDelete' else 60)
             try:
                 reply=file_action(req,key)
             except Exception as exc:
@@ -467,7 +615,7 @@ def perform(line):
             else:
                 if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_-]{0,47}', args[0]):
                     raise ValueError('Invalid tmux name')
-                cmd = ['tmux', 'new-session', '-d', '-s', args[0]]
+                cmd = ['tmux', 'new-session', '-d', '-P', '-F', 'LTN_NEW:'+fmt+':END', '-s', args[0]]
             result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
             data(key, result.stdout.replace(b'\n', b'\r\n'))
             if result.returncode == 0:
@@ -511,14 +659,14 @@ def perform(line):
         finish(key,1)
 
 emit(0,'READY',1)
-pending = b''
+pending = bytearray()
 while True:
     for event, mask in poll.select(2):
         if event.fd == 0:
             chunk = os.read(0,65536)
             if not chunk:
                 sys.exit(0)
-            pending += chunk
+            pending.extend(chunk)
             while b'\n' in pending:
                 line, pending = pending.split(b'\n',1)
                 if line.strip():

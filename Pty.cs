@@ -44,7 +44,8 @@ sealed class Pty {
         return new FileStream(handle,access,4096,false);
     }
     public void Ack(){try{credits.Release();}catch(SemaphoreFullException){}}
-    public void Write(string data){if(!stopped && !inputs.TryAdd(Encoding.UTF8.GetBytes(data))) Stop();}
+    public volatile string StopReason;
+    public void Write(string data){if(!stopped && !inputs.TryAdd(Encoding.UTF8.GetBytes(data))){StopReason="queue";Stop();}}
     public void Resize(int dimensions){
         Interlocked.Exchange(ref size,dimensions);
         Worker(delegate {lock(gate) if(console!=IntPtr.Zero && !stopped)ResizePseudoConsole(console,size);});
@@ -82,7 +83,7 @@ sealed class Pty {
                         if(stopped)break;
                         input.Write(data,0,data.Length);input.Flush();
                     }
-                }catch(IOException){Stop();}
+                }catch(IOException){StopReason="pipe";Stop();}
             });
             // Drain concurrently while ClosePseudoConsole emits its last frame.
             Worker(delegate{

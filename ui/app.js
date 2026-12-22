@@ -23,10 +23,12 @@ function warn(text){
 }
 function save(){send('save',{data:JSON.stringify({hosts,order,active,layout})})}
 function focus(){
+ if(document.activeElement?.closest('#files'))return
  if(dlg.open){if(scan?.id)scan.term.focus();return}
  if(!overview&&!floating.has(active)&&!document.querySelector('dialog[open]'))current()?.term.focus()
 }
 function render(){
+ window.syncExplorer?.()
  document.body.classList.toggle('overview',overview)
  $('empty').hidden=!overview
  for(const k in titleFor)$(k).classList.toggle('picked',overview&&k===page)
@@ -34,14 +36,19 @@ function render(){
  $('restore').disabled=!order.length
  $('back').hidden=!overview||!active
  const query=$('search').value.toLowerCase().trim()
- tree.replaceChildren();tabs.replaceChildren()
+ const liveHosts=connectedHosts()
+ $('quickTmux').hidden=!liveHosts.length
+ tree.replaceChildren()
+ const renaming=tabs.querySelector('.tab.renaming:has(.tabNameInput)')
+ const keepName=renaming&&renaming.dataset.workId===active&&!overview
+ if(!keepName)tabs.replaceChildren()
  for(const h of hosts){
   if(!h.sessions.length)continue
   const visible=h.sessions.filter(s=>[label(h),s.name,s.alias,s.note,s.cwd].join(' ').toLowerCase().includes(query))
   if(query&&!visible.length&&!label(h).toLowerCase().includes(query))continue
   const host=node('div','host','',()=>chooseHost(h))
   const collapse=ib(h.fold?'right':'down','展開或收合',()=>{h.fold=!h.fold;render();save()})
-  host.append(collapse,node('span','',label(h)),ib('plus','開啟 SSH 終端',()=>openShell(h)),ib('more','管理與匯入工作',()=>manage(h)))
+  host.append(collapse,node('span','',label(h)),ib('plus','新增 tmux 或 SSH',()=>liveHosts.includes(h)?quickSession(h):manage(h)),ib('more','管理與匯入工作',()=>manage(h)))
   host.title=label(h);tree.append(host)
   if(h.fold&&!query)continue
   for(const s of visible){
@@ -67,8 +74,8 @@ function render(){
   blank.prepend(icon('terminal'));tree.append(blank)
  }
  if(overview){notice.hidden=true;$('docked').hidden=true;document.querySelectorAll('.divider,.paneLabel').forEach(el=>el.remove());paintHome();return}
- paintPanes();updateFooter()
- for(const id of order){
+ paintPanes();updateFooter();showConnections()
+ if(!keepName)for(const id of order){
   const s=byId(id),r=runtime.get(id)
   const tab=node('div','tab'+(active===id?' selected':''),'',()=>select(id))
   tab.title=label(owner(s))+' / '+s.name
@@ -79,6 +86,11 @@ function render(){
   tab.ondragover=e=>e.preventDefault()
   tab.ondrop=e=>{e.preventDefault();const from=order.indexOf(e.dataTransfer.getData('text/plain'))
    if(from>=0){const to=order.indexOf(id);order.splice(to,0,...order.splice(from,1));save();render()}}
+  if(active===id){
+   const rename=ib('config','重新命名',()=>renameTab(tab,s))
+   rename.className='renameButton'
+   tab.insertBefore(rename,tab.lastChild)
+  }
   decorate(tab,s,true);tabs.append(tab)
  }
  tabs.querySelector('.selected')?.scrollIntoView({block:'nearest',inline:'nearest'})
@@ -133,17 +145,23 @@ function openShell(h,direct=false){
  const s={id:uid(),name:'SSH '+n,shell:true,direct}
  h.sessions.push(s);openSession(s)
 }
-function release(r){
+function release(r,kind='close'){
+ r.retryPending=false
+ if(r.s)recordConnection(r,kind)
+ r.files?.disconnected()
  clearTimeout(r.authTimer)
  clearTimeout(r.timer)
  if(r.id){links.delete(r.id);send('stop',{id:r.id});r.id=null}
  const i=queue.indexOf(r);if(i>=0)queue.splice(i,1)
 }
 function pause(s){
- const r=runtime.get(s.id);release(r);s.paused=true;r.state='paused';r.message=''
+ const r=runtime.get(s.id);release(r,'pause');s.paused=true;r.state='paused';r.message=''
  save();render();pump()
 }
-function closeTab(id){
+function closeTab(id,checked=false){
+ const files=runtime.get(id)?.files
+ if(!checked&&files&&!files.canClose())return
+ files?.dispose()
  if(floating.has(id)||detaching.has(id))send('dock',{id})
  floating.delete(id);detaching.delete(id)
  layout=without(layout,id);zoom=''
@@ -166,7 +184,11 @@ function terminal(box,isScan=false){
  const fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);fit.fit()
  const r={term,fit,box,tries:0}
  if(!isScan){term.options=termOptions();terminalTools(r);r.cancelIME=bindIME(term)}
- term.onData(data=>{if(writable(r))send('input',{id:r.id,data})})
+ term.onData(data=>{
+  if(!writable(r))return
+  send('input',{id:r.id,data})
+  if(r.shellName&&r.state==='live'&&data==='\r')schedulePulse(r.host)
+ })
  term.onResize(({cols,rows})=>{if(r.id)send('resize',{id:r.id,cols,rows})})
  term.attachCustomKeyEventHandler(e=>{
   if(clipboardKey(term,e,data=>send('copy',{data}),()=>{if(writable(r))send('paste',{id:r.id})}))return false
@@ -182,11 +204,15 @@ function mount(s){
 }
 function connect(r,op,name=''){
  if(r!==scan){
+  const retry=r.retryPending
+  r.retryPending=false
+  if(!retry)r.tries=0
+  recordConnection(r,retry?'retry':op==='direct'?'direct':'opening',{attempt:r.tries})
   if(r.box.clientWidth)fitTerminal(r)
   else if(current())r.term.resize(current().term.cols,current().term.rows)
  }
  const id=r.id=String(++serial);links.set(id,r)
- r.detected=null;r.unresolved=false
+ r.detected=null;r.unresolved=false;r.shellName=op==='shell'?r.s.name:null
  r.raw='';r.decoder=new TextDecoder();r.message='';r.term.reset()
  send(op,{id,host:r.host.host,port:r.host.port,cols:r.term.cols,rows:r.term.rows,key:op==='shell'?r.s.id:r.s?.key,name,data:op==='resume'?JSON.stringify(r.s.pendingResume):undefined})
 }
@@ -221,6 +247,7 @@ function restore(){
  }
 }
 function exit(r,code,error){
+ r.files?.disconnected()
  clearTimeout(r.authTimer)
  r.id=null
  if(r===scan){finishScan(r,code,error);return}
@@ -234,23 +261,33 @@ function exit(r,code,error){
  }else{
   const delay=Math.min(30,2**Math.min(r.tries++,5))
   r.state='waiting';r.message='連線中斷，'+delay+' 秒後重試'
-  r.timer=setTimeout(()=>enqueue(r),delay*1000+Math.random()*300)
+  r.timer=setTimeout(()=>{r.retryPending=true;enqueue(r)},delay*1000+Math.random()*300)
  }
  pump()
 }
+function decodeBytes(encoded){
+ const raw=atob(encoded),bytes=new Uint8Array(raw.length)
+ for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+ return bytes
+}
+function schedulePulse(host){
+ clearTimeout(host._scanTimer)
+ Object.defineProperty(host,'_scanTimer',{value:setTimeout(()=>pulse(host),350),configurable:true})
+}
 function consume(r,m){
- let bytes=Uint8Array.from(atob(m.data),c=>c.charCodeAt(0))
+ let bytes=decodeBytes(m.data)
  if(r.state!=='live'){
   r.raw=(r.raw+r.decoder.decode(bytes,{stream:true})).slice(-262144)
   if(r!==scan){
    const ready='LTN_READY\r\n'
    if(m.shared&&r.raw.includes(ready)){
     bytes=bytes.subarray(ready.length)
+    if(![...runtime.values()].some(x=>x.host===r.host&&x.state==='live'&&!x.s.direct))probes.delete(r.host)
+    recordConnection(r,'ready',{attempt:r.tries})
     clearTimeout(r.authTimer);r.state='live';r.raw='';r.tries=0;pump()
     if(r===current())fitTerminal(r)
     send('resize',{id:r.id,cols:r.term.cols,rows:r.term.rows})
-    clearTimeout(r.host._scanTimer)
-    Object.defineProperty(r.host,'_scanTimer',{value:setTimeout(()=>pulse(r.host),350),configurable:true})
+    schedulePulse(r.host)
    }else if(!r.auth&&/password:|passphrase|yes\/no|verification code|one.time|otp|authentication code/i.test(r.raw)){r.auth=true;pump()}
   }
  }
@@ -258,11 +295,82 @@ function consume(r,m){
  r.term.write(bytes,m.shared?undefined:()=>send('ack',{id:m.id}))
 }
 
+const validTmux=key=>/^\d+_\$\d+_\d+$/.test(key)
+function connectedHosts(){
+ return [...new Set([...runtime.values()].filter(r=>r.state==='live'&&!r.s.direct).map(r=>r.host))]
+}
+function syncShell(r,attached){
+ if(!r.shellName||r.state!=='live')return false
+ const s=r.s
+ if(attached){
+  if(!validTmux(attached.key)||typeof attached.name!=='string')return false
+  if(s.key===attached.key&&s.name===attached.name)return false
+  s.name=attached.name;s.key=attached.key;delete s.shell
+ }else{
+  if(s.shell)return false
+  s.name=r.shellName;s.shell=true;delete s.key
+ }
+ delete s.ai;delete s.unread
+ return true
+}
+function openTmux(host,key,name){
+ if(!hosts.includes(host))hosts.push(host)
+ marked.delete(host.host)
+ let s=host.sessions.find(s=>s.key===key)
+ if(!s){s={key,name,id:uid()};host.sessions.push(s)}
+ s.name=name;s.paused=false
+ if(dlg.open)dlg.close()
+ openSession(s);enqueue(runtime.get(s.id))
+}
+let quickHosts=[]
+function quickSession(preferred=current()?.host){
+ quickHosts=connectedHosts()
+ if(!quickHosts.length)return manage()
+ $('quickHost').replaceChildren(...quickHosts.map((h,i)=>new Option(label(h),String(i))))
+ $('quickHost').selectedIndex=Math.max(0,quickHosts.indexOf(preferred))
+ $('quickName').value=''
+ $('heading').textContent='新增 tmux 工作'
+ $('badge').replaceChildren(icon('panes'))
+ $('hostform').hidden=$('scanner').hidden=true
+ $('quickForm').hidden=false
+ dlg.showModal();$('quickName').focus()
+}
+function quickTarget(){
+ const h=quickHosts[$('quickHost').selectedIndex]
+ if(connectedHosts().includes(h))return h
+ dlg.close();warn('這台主機已斷線，請先重新連線')
+}
+$('quickForm').onsubmit=e=>{
+ e.preventDefault()
+ const h=quickTarget()
+ if(h)scanHost(h,$('quickName').value)
+}
+$('quickShell').onclick=()=>{const h=quickTarget();if(h)openShell(h)}
+$('quickList').onclick=()=>{const h=quickTarget();if(h)scanHost(h)}
+$('quickNew').onclick=()=>manage()
+$('quickTmux').onclick=()=>quickSession()
+window.addEventListener('keydown',e=>{
+ if(!e.isComposing&&e.ctrlKey&&e.shiftKey&&e.code==='KeyT'&&!document.querySelector('dialog[open],:popover-open')){
+  e.preventDefault();e.stopImmediatePropagation();quickSession()
+ }
+},true)
 function manage(h){
+ $('quickForm').hidden=true
  $('toast').hidden=true
  $('badge').replaceChildren(icon(h?'panes':'server'))
  editing=h
- $('heading').textContent=h?label(h):'新增 SSH 主機'
+ $('heading').textContent=h?label(h):'新增 SSH 連線'
+ const live=connectedHosts()
+ $('reuseLabel').hidden=!live.length
+ $('reuseHost').replaceChildren(new Option('輸入其他主機',''),...live.map((host,i)=>new Option(label(host),String(i))))
+ $('reuseHost').onchange=()=>{
+  const existing=live[$('reuseHost').value]
+  $('address').value=existing?.host||''
+  $('port').value=existing?.port||''
+  $('address').setCustomValidity('')
+  $('hostform').querySelector('.fields').hidden=!!existing
+ }
+ $('reuseHost').onchange()
  $('hostform').hidden=!!h;$('scanner').hidden=!h
  dlg.showModal()
  if(h)scanHost(h)
@@ -276,13 +384,14 @@ function clearScan(){
  $('console').replaceChildren()
 }
 function scanHost(h,name){
+ $('quickForm').hidden=true
  clearScan();editing=h;found=[]
  $('badge').replaceChildren(icon('panes'));$('pick').hidden=true
  $('console').hidden=false
  $('plain').hidden=false
  $('heading').textContent=label(h)+' · tmux'
  $('scanner').hidden=false;$('hostform').hidden=true
- $('choices').replaceChildren();$('import').disabled=true
+ $('choices').replaceChildren();updateChoices()
  $('remove').hidden=!hosts.includes(h)
  $('hint').textContent='正在連線，如需驗證請在下方終端輸入。'
  $('createform').hidden=true
@@ -291,7 +400,11 @@ function scanHost(h,name){
 }
 function finishScan(r,code,error){
  if(r.creating&&code===0&&r.raw.includes('LTN_CREATED')){
-  $('newname').value='';scanHost(r.host);return
+  $('newname').value=''
+  const key=r.raw.match(/LTN_NEW:(\d+_\$\d+_\d+):END/)?.[1]
+  if(key)openTmux(r.host,key,r.creating)
+  else scanHost(r.host)
+  return
  }
  $('createform').hidden=!!error||code===255
  const plain=r.raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/[\r\n]/g,'')
@@ -299,16 +412,15 @@ function finishScan(r,code,error){
   const [,key,windows,clients,name]=match
   if(found.some(x=>x.key===key))continue
   const label=node('label'),box=node('input');box.type='checkbox'
-  box.checked=+clients===0
+  box.checked=false
   label.append(box,icon('panes'),node('b','',name),node('small','',windows+' 個視窗'+(+clients?' · 已附著，共用輸入':'')))
   box.onchange=updateChoices
   $('choices').append(label);found.push({key,name,box,clients:+clients})
  }
  const ok=!code&&plain.includes('LTN_DONE')&&found.length>0
  if(ok)$('console').hidden=true
- $('hint').textContent=ok?'已附著的工作預設不勾選。':error||'未讀取到工作，請確認 Python 3 和 tmux 是否可用。也可以改用原生 SSH。'
+ $('hint').textContent=ok?'請勾選要開啟的工作。':error||'未讀取到工作，請確認 Python 3 和 tmux 是否可用。也可以改用原生 SSH。'
  $('plain').hidden=ok
- $('import').disabled=!ok
  $('pick').hidden=!ok
  if(ok)updateChoices()
 }
@@ -340,7 +452,8 @@ $('rescan').onclick=()=>scanHost(editing)
 $('remove').onclick=()=>forget(editing)
 function forget(editing){
  if(!confirm('移除本機設定並分離這台主機的所有分頁？遠端工作會保留。'))return
- for(const s of editing.sessions)if(runtime.has(s.id))closeTab(s.id)
+ if(editing.sessions.some(s=>runtime.get(s.id)?.files?.canClose()===false))return
+ for(const s of [...editing.sessions])if(runtime.has(s.id))closeTab(s.id,true)
  hosts=hosts.filter(h=>h!==editing);if(dlg.open)dlg.close();save();render()
 }
 $('import').onclick=()=>{
@@ -357,7 +470,7 @@ $('import').onclick=()=>{
  })
  dlg.close();select(list[0].id);list.forEach(s=>enqueue(runtime.get(s.id)))
 }
-$('add').onclick=()=>manage()
+$('add').onclick=()=>quickSession()
 $('start').onclick=()=>manage()
 $('restore').onclick=()=>{
  for(const r of runtime.values())if(!r.s.paused&&r.state!=='missing')enqueue(r)
@@ -431,7 +544,7 @@ bridge.addEventListener('message',({data:m})=>{
  if(m.op==='paste'&&r.s&&floating.has(r.s.id)){mirror(r,{paste:m.data});return}
  if(m.op==='out')consume(r,m)
  if(m.op==='paste'&&writable(r))r.term.paste(m.data)
- if(m.op==='exit'){links.delete(m.id);exit(r,m.code,m.data)}
+ if(m.op==='exit'){recordExit(r,m);links.delete(m.id);exit(r,m.code,m.data)}
 })
 send('init')
 

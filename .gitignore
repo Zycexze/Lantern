@@ -12,3 +12,17 @@ __pycache__/
 *.pfx
 *.docx
 ui/ridge.svg
+
+# Local SSH material and Lantern user state
+.ssh/
+/config
+/ssh_config
+known_hosts*
+id_rsa*
+id_ed25519*
+id_ecdsa*
+workspace.json*
+window.json
+Browser/
+*.ppk
+*.p12

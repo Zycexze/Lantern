@@ -13,6 +13,12 @@ with tempfile.TemporaryDirectory() as tmp:
     home=pathlib.Path(tmp)
     folder=home/'.local'/'state'/'lantern'
     jobs={'4':(0,123)}
+    with patch.object(os,'readlink',return_value='/dev/pts/7'),patch.object(subprocess,'check_output') as query:
+        query.side_effect=[b'/dev/pts/3 %1 8 1 0\n/dev/pts/7 %5 1500 2 1 4\n',b'one\ntwo\n\n']
+        assert file_action({'op':'selectionHistory'},'4')['history']==['one','two','']
+        assert query.call_args.args[0]==['tmux','capture-pane','-p','-t','%5','-S','-1004','-E','-5']
+        query.side_effect=[b'/dev/pts/7 %5 9 2 0\n']
+        assert selection_history('4')['multiple']
     token='aaaa1234-1111-2222-3333-eeeeeeeeeeee'
     targets={'4':token}
     with patch.dict(os.environ,{'CODEX_HOME':str(home/'codex'),'CLAUDE_CONFIG_DIR':str(home/'claude'),'LANTERN_JOB':token,'TMUX':'','TMUX_PANE':''}):
@@ -48,9 +54,19 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert run.call_count==1
     targets={'4':'123_$2_333'}
     (folder/'123_$2_333_%0.json').write_text(json.dumps(rec))
-    with patch.object(subprocess,'check_output',return_value=b'123_$2_333 11 %0 456 /project a\n123_$2_333 10 %1 457 /project b'):
+    pane_rows=b'123_$2_333 11 %0 456 1 my work\t/project a\n123_$2_333 10 %1 457 1 my work\t/project b\n123_$7_777 11 %2 789 0 bg\t/tmp'
+    with patch.object(shutil,'which',return_value='tmux'),patch.object(subprocess,'check_output',return_value=pane_rows):
         actual=sample(False,True)['sessions']['4']
         assert actual['cwd']=='/project a' and actual['ai']==rec
+    targets={'4':token,'5':token+'5'}
+    jobs['5']=(0,234)
+    with patch.object(shutil,'which',return_value='tmux'),patch.object(subprocess,'check_output',side_effect=[pane_rows,b'/dev/pts/4 123_$2_333\n/dev/pts/40 123_$7_777\n']),patch.object(os,'readlink',side_effect=lambda x:'/dev/pts/4' if str(x)=='/proc/123/fd/0' else '/dev/pts/5'):
+        snapshot=sample(False,False)
+        assert snapshot['sessions']['4']['attached']['name']=='my work'
+        assert snapshot['sessions']['4']['cwd']=='/project a'
+        assert snapshot['sessions']['5']['attached'] is None
+        assert 'tmux' not in snapshot and 'bg' not in str(snapshot)
+    print('PASS manual tmux TTY matching, detached sessions and pane path')
     with patch.object(pathlib.Path,'read_text',side_effect=['cpu 10 11 12 13 14 15 16 17','MemTotal: 100 kB\nMemAvailable: 40 kB','a\nb\nlo:1 2\neth0: 11 0 0 0 0 0 0 0 12']),patch.object(shutil,'which',return_value='nvidia-smi'),patch.object(subprocess,'check_output',return_value=b'35\n75\n'):
         assert counters()==dict(total=108,idle=27,ram=100,used=60,rx=11,tx=12,gpu=55)
 print('PASS hook merge, event callbacks, uninstall, tmux pane resolution, CPU/RAM/network/GPU, resume arguments and validation')
@@ -80,12 +96,63 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError('stale save')
     except ValueError:
         assert p.read_bytes()==b'changed elsewhere'
-    p.write_bytes(b'x'*524289)
+    chunk=512*1024
+    big=os.urandom(18*chunk+37)
+    def transfer(op,target,version=None):
+        part={}
+        for start in range(0,len(big),chunk):
+            more=start+chunk<len(big)
+            part=files(op,target,version=version,offset=start,more=more,
+                       data=base64.b64encode(big[start:start+chunk]),**part)
+            if more and op=='create':
+                assert not target.exists()
+        assert target.read_bytes()==big
+    transfer('save',p,files('read',p)['version'])
+    transfer('create',root/'large.bin')
+    out=bytearray()
+    current=None
+    while len(out)<len(big):
+        block=files('read',p,version=current,offset=len(out))
+        current=block['version']
+        assert block['size']==len(big)
+        out.extend(base64.b64decode(block['data']))
+    assert out==big
+    part=files('create',root/'cancel',data=payload,more=True)
+    files('abort',root/'cancel',**part)
+    assert not (root/'cancel').exists() and not list(root.glob('*.part'))
+    print('PASS 9 MiB+ upload, download, save and cancellation')
+    def listed(path):
+        return next(row[3] for row in files('list',path.parent)['items'] if row[0]==path.name)
     try:
-        files('read',p)
-        raise AssertionError('large read')
+        files('delete',root,version=listed(root))
+        raise AssertionError('deleted nonempty folder')
     except ValueError:
-        pass
+        assert root.exists()
+    try:
+        files('delete',p,version=v)
+        raise AssertionError('stale delete')
+    except ValueError:
+        assert p.exists()
+    files('delete',p,version=listed(p))
+    assert not p.exists()
+    nested=root/'nested'
+    files('mkdir',nested)
+    files('mkdir',nested/'empty')
+    child=nested/'test'
+    files('create',child,data=payload)
+    version=listed(root)
+    preview=files('previewDelete',root,version=version)
+    assert preview['dirs']==2 and preview['files']==2
+    child.write_bytes(b'changed')
+    try:
+        files('delete',root,version=version,token=preview['token'])
+        raise AssertionError('deleted changed tree')
+    except ValueError:
+        assert child.exists()
+    preview=files('previewDelete',root,version=version)
+    files('delete',root,version=version,token=preview['token'])
+    assert not root.exists()
+    print('PASS file and folder deletion, stale delete and nonempty folder protection')
     proc=home/'proc'
     proc.mkdir()
     (proc/'uptime').write_text('50 99')

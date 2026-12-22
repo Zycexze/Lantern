@@ -15,7 +15,7 @@ function termOptions(){
 function applyTools(){
  for(const r of runtime.values()){
   r.term.options=termOptions()
-  mirror(r,{options:termOptions()})
+  mirror(r,{options:termOptions(),autoCopy:!!prefs.autoCopy})
  }
  layoutChanged();localStorage.setItem('desktop',JSON.stringify(prefs))
  send('tray',{data:prefs.tray?'yes':'no'})
@@ -55,13 +55,16 @@ function terminalTools(r){
   if(t.hasSelection()){send('copy',{data:t.getSelection()});t.clearSelection()}
   else if(writable(r))send('paste',{id:r.id})
  }
- t.onSelectionChange(()=>{
-  clearTimeout(r.copyTimer)
-  if(prefs.autoCopy)r.copyTimer=setTimeout(()=>{if(t.hasSelection()&&current()===r)send('copy',{data:t.getSelection()})},170)
- })
+ r.historyReply=bindSelectionCopy(t,()=>prefs.autoCopy&&current()===r&&!overview&&!floating.has(r.s.id),
+  data=>send('copy',{data}),seq=>requestSelectionHistory(r,seq),warn)
  r.box.addEventListener('wheel',e=>{
   if(e.ctrlKey){e.preventDefault();e.stopPropagation();changeFont(e.deltaY<0?1:-1)}
  },{passive:false,capture:true})
+}
+function requestSelectionHistory(r,seq){
+ if(!r.id||r.state!=='live'||r.s.direct)return false
+ send('files',{id:r.id,data:JSON.stringify({op:'selectionHistory',seq})})
+ return true
 }
 function toggleFocus(){
  document.body.classList.toggle('zen');layoutChanged();focus()
@@ -97,11 +100,14 @@ function setupTools(){
   d.querySelector('.dismiss').onclick=()=>d.close()
   d.onclose=focus
  }
- for(const [name,keys] of [['遠端檔案','Ctrl + Shift + E'],['編輯名稱與備註','F2'],['搜尋終端','Ctrl + F'],['網址','Ctrl + 點擊'],['縮放終端字體','Ctrl + 滾輪'],['專注模式','F11 / Esc'],['分割或移出視窗','分頁右鍵']]){
+ const newline=node('label','','終端換行')
+ newline.append(node('kbd','','Shift + Enter / Ctrl + Enter'))
+ $('shortcuts').append(newline)
+ for(const [name,keys] of [['新增 tmux 或 SSH','Ctrl + Shift + T'],['遠端檔案','Ctrl + Shift + E'],['編輯名稱與備註','F2'],['搜尋終端','Ctrl + F'],['網址','Ctrl + 點擊'],['縮放終端字體','Ctrl + 滾輪'],['專注模式','F11 / Esc'],['分割或移出視窗','分頁右鍵']]){
   const line=node('label','',name);line.append(node('kbd','',keys));$('shortcuts').append(line)
  }
  window.addEventListener('keydown',e=>{
-  if(overview||!current()||document.querySelector('dialog[open],:popover-open'))return
+  if(overview||!current()||e.target.closest?.('#files,.tabNameInput')||document.querySelector('dialog[open],:popover-open'))return
   let fn
   if(e.key==='F2')fn=()=>editSession(current().s)
   if(e.key==='F11'||(e.key==='Escape'&&document.body.classList.contains('zen')&&$('findBar').hidden))fn=toggleFocus
@@ -109,6 +115,7 @@ function setupTools(){
   if(fn){e.preventDefault();e.stopImmediatePropagation();fn()}
  },true)
  window.addEventListener('focus',()=>{if(current()?.s.unread&&!overview){current().s.unread=false;render();save()}})
+ setupConnections()
  if(test)setInterval(pulse,3000)
  setInterval(()=>{
   for(const el of document.querySelectorAll('.aiState.running')){
@@ -119,13 +126,16 @@ function setupTools(){
  applyTools()
 }
 function pulse(only){
- if(!prefs.metrics&&!prefs.tracking)return
+
  const seen=new Set()
  for(const r of runtime.values()){
   if((only&&r.host!==only)||!r.id||r.state!=='live'||r.s.direct||seen.has(r.host))continue
   seen.add(r.host)
-  send('pulse',{id:r.id,data:(prefs.metrics?'m':'-')+(prefs.tracking?'a':'-')+' '+Date.now()})
+  const at=Date.now()
+  recordProbe(r.host,at)
+  send('pulse',{id:r.id,data:(prefs.metrics?'m':'-')+(prefs.tracking?'a':'-')+' '+at})
  }
+ showConnections()
 }
 function updateFooter(){
  const r=current(),el=$('metricsText')
@@ -147,12 +157,20 @@ function metrics(h,d){
 let editingAI=null
 function receiveEvent(r,m){
  if(m.name==='P'){
+  answerProbe(r.host,Number(m.data))
+  showConnections()
   const old=statsByHost.get(r.host)||{}
   old.ms=Math.max(0,Date.now()-Number(m.data));statsByHost.set(r.host,old);return
  }
  let d
- try{d=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(m.data),c=>c.charCodeAt(0))))}catch{return}
- if(m.name==='F'){fileReply(r,d);return}
+ try{d=JSON.parse(new TextDecoder().decode(decodeBytes(m.data)))}catch{return}
+ if(m.name==='F'){
+  if(typeof d.seq==='string'&&d.seq.startsWith('selection-')){
+   if(floating.has(r.s.id))mirror(r,{historyReply:d})
+   else r.historyReply?.(d)
+  }else fileReply(r,d)
+  return
+ }
  if(m.name==='H'){
   const text=d.ok?(d.enabled?'已啟用。請重開 AI 工具並確認 Hook 信任設定。':'已停用。')+' '+d.path:'設定失敗 · '+d.error
   if($('aiDialog').open&&editingAI===r)$('hookResult').textContent=text;else warn(text)
@@ -168,6 +186,7 @@ function receiveEvent(r,m){
   const target=links.get(id)
   if(!target?.s||r.host!==target.host)continue
   const s=target.s
+  if('attached' in info&&syncShell(target,info.attached))changed=true
   if(info.cwd&&info.cwd!==s.cwd){s.cwd=info.cwd;changed=true}
   if(!prefs.tracking)continue
   const a=info.ai

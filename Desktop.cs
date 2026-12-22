@@ -78,14 +78,8 @@ sealed partial class Lantern {
             await browser.EnsureCoreWebView2Async(view.CoreWebView2.Environment);
             if(browser.IsDisposed)return;
             var web=browser.CoreWebView2;
-            web.Settings.AreBrowserAcceleratorKeysEnabled=false;
-            web.Settings.AreDefaultContextMenusEnabled=false;
-            web.Settings.IsZoomControlEnabled=false;
-            web.Settings.AreDevToolsEnabled=false;
-            web.SetVirtualHostNameToFolderMapping("lantern.invalid",Path.Combine(root,"ui"),CoreWebView2HostResourceAccessKind.Deny);
             const string url="https://lantern.invalid/float.html";
-            web.NavigationStarting+=(s,e)=>{e.Cancel=e.Uri!=url;};
-            web.NewWindowRequested+=(s,e)=>e.Handled=true;
+            ConfigureWebView(web,url);
             web.WebMessageReceived+=(s,e)=>{
                 if(e.Source==url)Post(new{op="child",id=id,data=e.WebMessageAsJson});
             };
@@ -101,7 +95,8 @@ sealed partial class Lantern {
                 if(detached.TryGetValue(m.id,out v)&&v.CoreWebView2!=null)v.CoreWebView2.PostWebMessageAsString(m.data);break;
             case "url":
                 Uri url;
-                if(!test&&Uri.TryCreate(m.data,UriKind.Absolute,out url)&&(url.Scheme=="https"||url.Scheme=="http"))
+                if(!test&&Uri.TryCreate(m.data,UriKind.Absolute,out url)&&(url.Scheme=="https"||url.Scheme=="http")&&
+                   url.Host.Length>0&&url.UserInfo.Length==0&&!url.IsUnc)
                     Process.Start(new ProcessStartInfo(url.AbsoluteUri){UseShellExecute=true});
                 break;
             case "tray":toTray=m.data=="yes";break;
