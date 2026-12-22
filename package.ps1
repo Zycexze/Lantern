@@ -9,8 +9,11 @@ foreach($f in @('Lantern.exe')+$runtimeFiles+$licenseFiles){
     Copy-Item -LiteralPath "bin/$f" -Destination "$dest/$f" -Force
     $releaseFiles+=Get-Item -LiteralPath "$dest/$f"
 }
-Copy-Item README.md $dest -Force
-$releaseFiles+=Get-Item -LiteralPath "$dest/README.md"
+$docs=@('README.md','LICENSE','PRIVACY.md')
+foreach($doc in $docs){
+    Copy-Item -LiteralPath $doc -Destination $dest -Force
+    $releaseFiles+=Get-Item -LiteralPath "$dest/$doc"
+}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipStream=[System.IO.File]::Create("$PSScriptRoot\Lantern-Windows-x64.zip")
 $zip=[System.IO.Compression.ZipArchive]::new($zipStream,[System.IO.Compression.ZipArchiveMode]::Create)
@@ -23,7 +26,7 @@ try {
 $archive=Join-Path $PSScriptRoot 'Lantern-Windows-x64.zip'
 $check=[System.IO.Compression.ZipFile]::OpenRead($archive)
 try {
-    $expected=@('Lantern.exe','README.md')+$runtimeFiles+$licenseFiles
+    $expected=@('Lantern.exe')+$docs+$runtimeFiles+$licenseFiles
     if(Compare-Object ($expected | ForEach-Object {"Lantern/$_"}) $check.Entries.FullName){
         throw 'Unexpected archive contents'
     }
@@ -32,7 +35,7 @@ try {
         try{$hash=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash}
         finally{$stream.Dispose()}
         $relative=$entry.FullName.Substring(8)
-        $source=if($relative -eq 'README.md'){'README.md'}else{"bin/$relative"}
+        $source=if($relative -in $docs){$relative}else{"bin/$relative"}
         if($hash -ne (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash){throw "Archive mismatch: $relative"}
     }
 }finally{$check.Dispose()}

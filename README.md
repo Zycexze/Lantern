@@ -35,6 +35,8 @@ Here's how that workflow looks in Lantern.
 
 Version **1.0.0** is an unsigned build for Windows 11 x64. It requires .NET Framework 4.8, the WebView2 Runtime, and the Windows OpenSSH Client.
 
+[Code signing policy](#code-signing-policy) · [Privacy policy](PRIVACY.md) · [MIT license](LICENSE)
+
 To build from source, install Git and run the following commands in **PowerShell 7**. The first build downloads dependencies and verifies their checksums.
 
 ```powershell
@@ -164,6 +166,16 @@ Shared sessions use the existing heartbeat, normally sent every three seconds. A
 The report distinguishes local stops, remote session exits and recognized OpenSSH errors. An unclassified disconnect appears as **原因未明**. Native SSH tabs have no shared heartbeat or separate diagnostic output, so they provide fewer details.
 
 Lantern retains the last 300 events across tabs in the encrypted workspace. Entries use a session ID and structured event fields. They exclude raw console output, credentials, hostnames and terminal commands. Use **清除此分頁紀錄** to clear the current tab's history.
+
+## Code signing policy
+
+Lantern v1.0.0 is unsigned. We are applying to the SignPath Foundation. Approval is pending and no release has been signed through the program. The following credit will apply only to releases signed through it.
+
+> Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+[Zycexze](https://github.com/Zycexze) is the sole committer, reviewer and signing approver. The maintainer reviews outside contributions and must manually approve each signing request after verifying its source revision and Windows CI results. Signing requires MFA for repository and SignPath access. Only Lantern.exe and Transport.exe built from this repository through GitHub Actions are eligible. Third-party binaries retain their original signatures and licenses.
+
+See the [privacy policy](PRIVACY.md) for data handling and removal instructions. Lantern's own source is available under the [MIT license](LICENSE).
 
 ## SSH configuration and privacy
 
