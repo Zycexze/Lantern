@@ -72,7 +72,10 @@ with tempfile.TemporaryDirectory() as tmp:
 print('PASS hook merge, event callbacks, uninstall, tmux pane resolution, CPU/RAM/network/GPU, resume arguments and validation')
 
 with tempfile.TemporaryDirectory() as tmp:
-    home=pathlib.Path(tmp)
+    # Windows runners may expose TEMP through an 8.3 alias. Match the resolved
+    # directory returned by the explorer before issuing write requests.
+    home=pathlib.Path(tmp).resolve(strict=True)
+    tmp=str(home)
     # Temporary files only, including version conflicts and non-ASCII names.
     root=home/'文件 測試'
     def files(op,p,**fields):
