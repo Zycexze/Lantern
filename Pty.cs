@@ -18,6 +18,21 @@ sealed class Pty {
     }
     struct Info { public IntPtr process,thread; public int pid,tid; }
     const string K="kernel32.dll";
+    [StructLayout(LayoutKind.Sequential)]
+    struct JobLimits {
+        public long processTime,jobTime;
+        public uint flags;
+        public UIntPtr minimum,maximum;
+        public uint active;
+        public UIntPtr affinity;
+        public uint priority,scheduling;
+        public ulong reads,writes,other,readBytes,writeBytes,otherBytes;
+        public UIntPtr processMemory,jobMemory,peakProcess,peakJob;
+    }
+    [DllImport(K,SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attributes,string name);
+    [DllImport(K,SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int type,ref JobLimits limits,int size);
+    [DllImport(K,SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+    [DllImport(K,SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
     [DllImport(K,SetLastError=true)] static extern bool CreatePipe(out IntPtr read,out IntPtr write,IntPtr sa,int size);
     [DllImport(K)] static extern int CreatePseudoConsole(int size,IntPtr r,IntPtr w,int flags,out IntPtr pc);
     [DllImport(K)] static extern int ResizePseudoConsole(IntPtr pc,int size);
@@ -29,6 +44,16 @@ sealed class Pty {
     [DllImport(K)] static extern bool CloseHandle(IntPtr h);
     [DllImport(K)] static extern bool TerminateProcess(IntPtr h,int code);
     [DllImport(K)] static extern uint WaitForSingleObject(IntPtr h,uint ms);
+    [DllImport(K)] static extern uint GetProcessId(IntPtr process);
+    [DllImport(K)] static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe,out uint pid);
+    internal bool OwnsClient(SafePipeHandle pipe){
+        uint peer;
+        if(!GetNamedPipeClientProcessId(pipe,out peer)||peer==0)return false;
+        lock(gate){
+            return !stopped && proc!=IntPtr.Zero && GetProcessId(proc)==peer &&
+                WaitForSingleObject(proc,0)==258; // WAIT_TIMEOUT means still running.
+        }
+    }
     [DllImport(K)] static extern bool GetExitCodeProcess(IntPtr h,out uint code);
     readonly object gate=new object();
     readonly BlockingCollection<byte[]> inputs=new BlockingCollection<byte[]>(512);
@@ -55,11 +80,17 @@ sealed class Pty {
         Worker(delegate {lock(gate) if(proc!=IntPtr.Zero)TerminateProcess(proc,255);});
     }
     public void Run(string path,string args,int dimensions,Action<byte[],int> send,Action<int,string> done){
+        IntPtr job=IntPtr.Zero;
         IntPtr r=IntPtr.Zero,w=IntPtr.Zero,rin=IntPtr.Zero,wout=IntPtr.Zero,list=IntPtr.Zero,bytes=IntPtr.Zero;
         FileStream input=null,output=null;
         bool initialized=false;
         uint code=255;string error="";
         try {
+            // Each login owns its process tree, including any SSH proxy children.
+            job=CreateJobObject(IntPtr.Zero,null);
+            Check(job!=IntPtr.Zero);
+            var limits=new JobLimits{flags=0x2000}; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            Check(SetInformationJobObject(job,9,ref limits,Marshal.SizeOf(typeof(JobLimits))));
             Check(CreatePipe(out rin,out w,IntPtr.Zero,0));
             Check(CreatePipe(out r,out wout,IntPtr.Zero,0));
             Marshal.ThrowExceptionForHR(CreatePseudoConsole(dimensions,rin,wout,0,out console));
@@ -72,8 +103,13 @@ sealed class Pty {
             Info pi;
             lock(gate){
                 if(stopped)return;
-                Check(CreateProcess(path,new StringBuilder("\""+path+"\" "+args),IntPtr.Zero,IntPtr.Zero,false,0x80000,IntPtr.Zero,null,ref si,out pi));
-                proc=pi.process;CloseHandle(pi.thread);
+                Check(CreateProcess(path,new StringBuilder("\""+path+"\" "+args),IntPtr.Zero,IntPtr.Zero,false,0x80000|4,IntPtr.Zero,null,ref si,out pi));
+                proc=pi.process;
+                try{
+                    Check(AssignProcessToJobObject(job,proc));
+                    Check(ResumeThread(pi.thread)!=UInt32.MaxValue);
+                }catch{TerminateProcess(proc,1);throw;}
+                finally{CloseHandle(pi.thread);}
             }
             input=StreamFor(ref w,FileAccess.Write);
             output=StreamFor(ref r,FileAccess.Read);
@@ -104,6 +140,7 @@ sealed class Pty {
             if(list!=IntPtr.Zero)Marshal.FreeHGlobal(list);
             Release(ref r);Release(ref w);Release(ref rin);Release(ref wout);
             lock(gate){
+                Release(ref job);
                 Release(ref proc);
                 if(console!=IntPtr.Zero)ClosePseudoConsole(console);
                 console=IntPtr.Zero;

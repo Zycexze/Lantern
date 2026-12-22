@@ -13,9 +13,9 @@ class Loopback {
         var done=new ManualResetEvent(false);
         Pty.Worker(delegate{
             pipe.WaitForConnection();
+            if(!pty.OwnsClient(pipe.SafePipeHandle))return;
             var script=Relay.Command("mux.py");
             using(var init=new BinaryWriter(pipe,Encoding.UTF8,true)){
-                init.Write(Path.Combine(Environment.SystemDirectory,"OpenSSH","ssh.exe"));
                 init.Write("-T -F none -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bin/loopback_hosts -o PreferredAuthentications=password -p "+argv[0]+" fixture@127.0.0.1"+script);
             }
             var r=new StreamReader(pipe,Encoding.ASCII,false,32768,true);
@@ -29,7 +29,7 @@ class Loopback {
             pipe.Dispose();
         });
         string output="";
-        pty.Run(Path.GetFullPath("bin/Transport.exe"),address,120|(32<<16),delegate(byte[] b,int n){
+        pty.Run(Path.GetFullPath("bin/Transport.exe"),address+" "+System.Diagnostics.Process.GetCurrentProcess().Id,120|(32<<16),delegate(byte[] b,int n){
             output+=Encoding.UTF8.GetString(b,0,n);
             if(output.Contains("password:")){
                 output="";prompts++;pty.Write("test-fixture-only\r");

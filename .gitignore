@@ -2,6 +2,7 @@ bin/
 dist/
 vendor/
 Lantern-Windows-x64.zip
+Lantern-Windows-x64.zip.sha256
 
 __pycache__/
 *.pyc
@@ -22,6 +23,7 @@ id_rsa*
 id_ed25519*
 id_ecdsa*
 workspace.json*
+workspace.dat*
 window.json
 Browser/
 *.ppk

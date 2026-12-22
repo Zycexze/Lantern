@@ -42,7 +42,7 @@ function answerProbe(host,at){
  if(p)p.ms=Math.max(0,Date.now()-at)
 }
 function saveDiagnostics(){
- try{localStorage.setItem(historyKey,JSON.stringify(connectionEvents));historySaved=true}
+ try{save();historySaved=true}
  catch{historySaved=false}
 }
 function recordConnection(r,kind,details={}){

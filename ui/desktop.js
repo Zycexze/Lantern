@@ -17,7 +17,7 @@ function applyTools(){
   r.term.options=termOptions()
   mirror(r,{options:termOptions(),autoCopy:!!prefs.autoCopy})
  }
- layoutChanged();localStorage.setItem('desktop',JSON.stringify(prefs))
+ layoutChanged();save()
  send('tray',{data:prefs.tray?'yes':'no'})
  updateFooter()
 }
@@ -56,7 +56,7 @@ function terminalTools(r){
   else if(writable(r))send('paste',{id:r.id})
  }
  r.historyReply=bindSelectionCopy(t,()=>prefs.autoCopy&&current()===r&&!overview&&!floating.has(r.s.id),
-  data=>send('copy',{data}),seq=>requestSelectionHistory(r,seq),warn)
+  data=>send('copy',{data}),seq=>requestSelectionHistory(r,seq),warn,()=>{if(writable(r))send('paste',{id:r.id})})
  r.box.addEventListener('wheel',e=>{
   if(e.ctrlKey){e.preventDefault();e.stopPropagation();changeFont(e.deltaY<0?1:-1)}
  },{passive:false,capture:true})
@@ -70,6 +70,17 @@ function toggleFocus(){
  document.body.classList.toggle('zen');layoutChanged();focus()
 }
 function setupTools(){
+ prefs.confirmPaste??=true
+ prefs.idleMinutes??=0
+ $('confirmPaste').checked=prefs.confirmPaste
+ $('confirmPaste').onchange=e=>{
+  prefs.confirmPaste=e.target.checked;send('confirmPaste',{data:prefs.confirmPaste?'on':'off'});save()
+ }
+ $('idleMinutes').value=String(prefs.idleMinutes)
+ $('idleMinutes').onchange=e=>{prefs.idleMinutes=+e.target.value;send('idle',{rows:prefs.idleMinutes});save()}
+ $('hello').checked=!!prefs.hello
+ $('hello').onchange=()=>{$('hello').checked=!!prefs.hello;send('hello')}
+ $('lockNow').onclick=()=>{$('prefs').close();send('lock')}
  Object.assign(prefs,{metrics:prefs.metrics??true,tracking:prefs.tracking??true,alerts:prefs.alerts??true})
  for(const id of ['focusMode','split','find','sessionTools','aiButton','zoomout']){
   $(id).append(icon(({focusMode:'focus',split:'panes',find:'search',sessionTools:'more',aiButton:'terminal',zoomout:'home'})[id]))
@@ -242,8 +253,7 @@ function aiDialog(r){
   b.disabled=r.state!=='live'
   b.onclick=()=>{
    if(!r.id||r.state!=='live')return
-   if(!confirm('確認在 '+label(r.host)+' '+b.textContent+'？會備份並修改遠端 AI 工具設定。'))return
-   $('hookResult').textContent='處理中…'
+   $('hookResult').textContent=''
    send('hooks',{id:r.id,data:b.dataset.hook})
   }
  }

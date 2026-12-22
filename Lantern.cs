@@ -26,7 +26,9 @@ sealed partial class Lantern:Form {
     readonly string root=AppDomain.CurrentDomain.BaseDirectory;
     static readonly bool test=Environment.GetCommandLineArgs().Contains("--self-test");
     static readonly string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),test?"Lantern.SelfTest":"Lantern");
-    readonly string state=Path.Combine(home,"workspace.json");
+    readonly Workspace workspace=new Workspace(home);
+    string initialState;
+    bool savedOnce;
     static readonly bool resumeTest=test&&Environment.GetCommandLineArgs().Contains("--restore-test");
     readonly System.Threading.AutoResetEvent dirty=new System.Threading.AutoResetEvent(false);
     string pending;
@@ -37,9 +39,8 @@ sealed partial class Lantern:Form {
             if(!closing)System.Threading.Thread.Sleep(80);
             string data=System.Threading.Interlocked.Exchange(ref pending,null);
             if(data!=null)try{
-                File.WriteAllText(state+".tmp",data);
-                if(File.Exists(state))File.Replace(state+".tmp",state,state+".bak");
-                else File.Move(state+".tmp",state);
+                workspace.Save(data);
+                if(!savedOnce){savedOnce=true;UI(delegate{Post(new{op="protected"});});}
             }catch(Exception ex){
                 UI(delegate{Post(new{op="error",data=ex.Message});});
             }
@@ -57,8 +58,18 @@ sealed partial class Lantern:Form {
         using(var mutex=new System.Threading.Mutex(true,test?"Local\\LanternTest":"Local\\LanternDesktop",out first)){
             if(!first)return;
             SetProcessDpiAwarenessContext((IntPtr)(-4));
-            Application.EnableVisualStyles();
-            Application.Run(new Lantern());
+            using(var files=new RuntimeFiles()){
+                try{files.Verify(AppDomain.CurrentDomain.BaseDirectory);}
+                catch(Exception ex){
+                    if(test)Console.Error.WriteLine(ex.Message);
+                    else MessageBox.Show("無法驗證 Lantern 的程式檔案，已停止啟動。請從可信來源重新解壓縮完整版本。\n\n"+ex.Message,
+                        "Lantern",MessageBoxButtons.OK,MessageBoxIcon.Error);
+                    Environment.ExitCode=1;
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.Run(new Lantern());
+            }
         }
     }
     Lantern(){
@@ -80,6 +91,9 @@ sealed partial class Lantern:Form {
                 WindowTheme(true);
                 view.DefaultBackgroundColor=System.Drawing.Color.FromArgb(20,20,20);
                 Directory.CreateDirectory(home);
+                initialState=test&&!resumeTest?"":workspace.Load();
+                SetPolicy(initialState);
+                SetupGuard();
                 var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(home,"Browser"));
                 await view.EnsureCoreWebView2Async(env);
                 view.AllowExternalDrop=true;
@@ -133,13 +147,13 @@ sealed partial class Lantern:Form {
         var options=" -o ForwardAgent=no -o ClearAllForwardings=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -o ConnectTimeout=10 "+
             (m.port==0?"":"-p "+m.port+" ")+m.host;
         if(m.op=="direct")return "-tt"+options;
-        return "-T"+options+relay;
+        return "-T"+options+relay.Value;
     }
-    static readonly string relay=Relay.Command(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"mux.py"));
+    static readonly Lazy<string> relay=new Lazy<string>(()=>Relay.Command(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"mux.py")));
     bool fileDirty;
     string testClipboard="";
     FileStream download;
-    string downloadTemp,downloadPath;
+    string downloadTemp,downloadPath,downloadChannel;
     bool replaceDownload;
     static string SuggestedName(string name){
         string clean=String.Join("_",(name??"").Split(Path.GetInvalidFileNameChars()));
@@ -154,12 +168,18 @@ sealed partial class Lantern:Form {
             if(download!=null)download.Dispose();
             if(downloadTemp!=null)File.Delete(downloadTemp);
         }catch(IOException){}catch(UnauthorizedAccessException){}
-        download=null;downloadTemp=null;
+        download=null;downloadTemp=null;downloadChannel=null;
     }
     void Download(Msg m){
+        if(m.id==null||(downloadChannel!=null&&downloadChannel!=m.id)){
+            if(m.op!="downloadCancel")Post(new{op="downloadAck",error="下載通道不符"});
+            return;
+        }
         try{
+            if(m.op!="downloadCancel"&&!channels.ContainsKey(m.id))throw new IOException("連線已中斷");
             if(m.op=="downloadStart"){
                 CancelDownload();
+                downloadChannel=m.id;
                 if(test)downloadPath=Path.Combine(home,Guid.NewGuid().ToString("N")+".test");
                 else using(var dialog=new SaveFileDialog()){
                     dialog.FileName=SuggestedName(m.name);
@@ -167,10 +187,11 @@ sealed partial class Lantern:Form {
                     dialog.DereferenceLinks=false;
                     dialog.OverwritePrompt=true;
                     if(dialog.ShowDialog(this)!=DialogResult.OK){
-                        Post(new{op="downloadAck",cancel=true});return;
+                        CancelDownload();Post(new{op="downloadAck",cancel=true});return;
                     }
                     downloadPath=dialog.FileName;
                 }
+                if(locked||!channels.ContainsKey(m.id))throw new IOException("下載已中斷");
                 replaceDownload=File.Exists(downloadPath);
                 var tmp=Path.Combine(Path.GetDirectoryName(downloadPath),".lantern-"+Guid.NewGuid().ToString("N")+".part");
                 download=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None);
@@ -187,7 +208,7 @@ sealed partial class Lantern:Form {
                     download.Dispose();download=null;
                     if(replaceDownload)File.Replace(downloadTemp,downloadPath,null);
                     else File.Move(downloadTemp,downloadPath);
-                    downloadTemp=null;
+                    downloadTemp=null;downloadChannel=null;
                     if(test){
                         var data=File.ReadAllBytes(downloadPath);
                         File.Delete(downloadPath);
@@ -201,6 +222,7 @@ sealed partial class Lantern:Form {
         }
     }
     void Dispatch(Msg m){
+        if(m==null||GuardMessage(m))return;
         if(m.op=="downloadStart"||m.op=="downloadChunk"||m.op=="downloadCancel"){
             Download(m);return;
         }
@@ -221,9 +243,6 @@ sealed partial class Lantern:Form {
             });return;
         }
         if(m.op=="preview"&&test){Preview(m.name);return;}
-        if(m.op=="init"){
-            Post(new{op="init",test=test,restore=resumeTest,data=(!test||resumeTest)&&File.Exists(state)?File.ReadAllText(state):""});return;
-        }
         if(m.op=="result"&&test){Report(m.data);Close();return;}
         if(m.op=="save"){
             System.Threading.Interlocked.Exchange(ref pending,m.data);
@@ -235,13 +254,21 @@ sealed partial class Lantern:Form {
             else if(!String.IsNullOrEmpty(m.data))Clipboard.SetText(m.data);
             return;
         }
-        if(m.op=="paste"){Post(new{op="paste",id=m.id,data=test?testClipboard:Clipboard.GetText()});return;}
+        if(m.op=="paste"){
+            if(m.id==null||(!channels.ContainsKey(m.id)&&!sessions.ContainsKey(m.id)))return;
+            string text=test?testClipboard:Clipboard.GetText();
+            if(!test&&confirmPaste&&NeedsConfirmation(text)&&MessageBox.Show(this,
+                "剪貼簿包含換行或控制字元，貼上後可能立即執行指令。要繼續嗎？","Lantern · 確認貼上",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(!locked)Post(new{op="paste",id=m.id,data=text});
+            return;
+        }
         Pty p;
         if(m.op=="scan"||m.op=="attach"||m.op=="create"||m.op=="shell"||m.op=="direct"||m.op=="resume"){
             string args=Ssh(m);
-            if(sessions.ContainsKey(m.id))return;
+            if(sessions.ContainsKey(m.id)||channels.ContainsKey(m.id))return;
+            if(m.op!="direct"){SharedStart(m,args);return;}
             string path=test?Path.Combine(root,"FakeSsh.exe"):Path.Combine(Environment.SystemDirectory,"OpenSSH","ssh.exe");
-            if(m.op!="direct"){SharedStart(m,path,args);return;}
             p=new Pty();sessions.Add(m.id,p);
             Pty.Worker(delegate{
                 p.Run(path,args,Dimensions(m),delegate(byte[] b,int n){
@@ -252,7 +279,10 @@ sealed partial class Lantern:Form {
                 });
             });
         }else if(channels.ContainsKey(m.id)){
-            channels[m.id].Dispatch(m);
+            var login=channels[m.id];
+            if(m.op=="hooks"&&!login.ConfirmHook(m))return;
+            if(!locked&&channels.ContainsKey(m.id)&&channels[m.id]==login)login.Dispatch(m);
+            else if(locked&&(m.op=="stop"||m.op=="pulse"))login.Dispatch(m);
         }else if(sessions.TryGetValue(m.id,out p)){
             switch(m.op){
                 case "ack":p.Ack();break;

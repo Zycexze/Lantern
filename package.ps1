@@ -1,20 +1,16 @@
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 & "$PSScriptRoot\build.ps1"
-$dest='dist/Lantern-0.9.8'
+. "$PSScriptRoot\runtime-files.ps1"
+$dest='dist/Lantern-1.0.0'
 $releaseFiles=@()
 New-Item -ItemType Directory -Force "$dest/ui" | Out-Null
-foreach($f in 'Lantern.exe','mux.py','Transport.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll','WebView2-LICENSE.txt','WebView2-NOTICE.txt'){
-    Copy-Item "bin/$f" $dest -Force
+foreach($f in @('Lantern.exe')+$runtimeFiles+$licenseFiles){
+    Copy-Item -LiteralPath "bin/$f" -Destination "$dest/$f" -Force
     $releaseFiles+=Get-Item -LiteralPath "$dest/$f"
 }
-foreach($f in 'files.js','preview.js','marked.js','marked-LICENSE.md','files.css','ime.js','desktop.js','panes.js','tools.css','float.html','float.js','addon-search.js','addon-web-links.js','addon-serialize.js','addon-serialize-LICENSE.txt','addon-search-LICENSE.txt','addon-web-links-LICENSE.txt','index.html','app.js','main.css','hosts.js','xterm.js','xterm.css','addon-fit.js','xterm-LICENSE.txt','addon-fit-LICENSE.txt'){
-    Copy-Item "bin/ui/$f" "$dest/ui/" -Force
-    $releaseFiles+=Get-Item -LiteralPath "$dest/ui/$f"
-}
-Copy-Item ui/diagnostics.js "$dest/ui" -Force
 Copy-Item README.md $dest -Force
-$releaseFiles+=Get-Item -LiteralPath "$dest/ui/diagnostics.js","$dest/README.md"
+$releaseFiles+=Get-Item -LiteralPath "$dest/README.md"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zipStream=[System.IO.File]::Create("$PSScriptRoot\Lantern-Windows-x64.zip")
 $zip=[System.IO.Compression.ZipArchive]::new($zipStream,[System.IO.Compression.ZipArchiveMode]::Create)
@@ -24,6 +20,24 @@ try {
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$file.FullName,$entry) | Out-Null
     }
 } finally { $zip.Dispose();$zipStream.Dispose() }
+$archive=Join-Path $PSScriptRoot 'Lantern-Windows-x64.zip'
+$check=[System.IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    $expected=@('Lantern.exe','README.md')+$runtimeFiles+$licenseFiles
+    if(Compare-Object ($expected | ForEach-Object {"Lantern/$_"}) $check.Entries.FullName){
+        throw 'Unexpected archive contents'
+    }
+    foreach($entry in $check.Entries){
+        $stream=$entry.Open()
+        try{$hash=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash}
+        finally{$stream.Dispose()}
+        $relative=$entry.FullName.Substring(8)
+        $source=if($relative -eq 'README.md'){'README.md'}else{"bin/$relative"}
+        if($hash -ne (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash){throw "Archive mismatch: $relative"}
+    }
+}finally{$check.Dispose()}
+$digest=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content "$archive.sha256" "$digest  Lantern-Windows-x64.zip" -Encoding ascii
 
 
 

@@ -32,12 +32,19 @@ Copy-Item vendor/wv/LICENSE.txt bin/WebView2-LICENSE.txt
 Copy-Item vendor/wv/NOTICE.txt bin/WebView2-NOTICE.txt
 Copy-Item ui/* bin/ui/ -Force
 & "$PSScriptRoot\icon.ps1"
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /target:winexe /win32icon:bin\Lantern.ico /platform:x64 /out:bin/Lantern.exe /r:System.Web.Extensions.dll /r:bin/Microsoft.Web.WebView2.Core.dll /r:bin/Microsoft.Web.WebView2.WinForms.dll Lantern.cs Relay.cs Pty.cs SshConfig.cs Shared.cs Desktop.cs
-if ($LASTEXITCODE) {throw "Build failed"}
-
-
 Copy-Item mux.py bin -Force
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /target:exe /platform:x64 /out:bin/Transport.exe Transport.cs
 if ($LASTEXITCODE) {throw "Transport build failed"}
+. "$PSScriptRoot\runtime-files.ps1"
+$manifest=foreach($relative in $runtimeFiles){
+    $digest=(Get-FileHash -Algorithm SHA256 -LiteralPath "bin/$relative").Hash
+    "$digest $relative"
+}
+Set-Content bin/runtime.sha256 -Value $manifest -Encoding ascii
+$fx="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+$meta="$env:WINDIR\System32\WinMetadata"
+$winrt=@("/r:$fx\System.Runtime.dll","/r:$fx\System.Runtime.WindowsRuntime.dll","/r:$fx\System.Runtime.InteropServices.WindowsRuntime.dll","/r:$meta\Windows.Foundation.winmd","/r:$meta\Windows.Security.winmd")
+& "$fx\csc.exe" /nologo /optimize+ /target:winexe /win32icon:bin\Lantern.ico /platform:x64 /out:bin/Lantern.exe /resource:bin/runtime.sha256,runtime.sha256 /r:System.Web.Extensions.dll /r:System.Security.dll /r:bin/Microsoft.Web.WebView2.Core.dll /r:bin/Microsoft.Web.WebView2.WinForms.dll @winrt Lantern.cs Relay.cs Pty.cs SshConfig.cs Shared.cs Desktop.cs RuntimeFiles.cs Workspace.cs Hello.cs SessionGuard.cs
+if ($LASTEXITCODE) {throw "Build failed"}
 
 

@@ -97,6 +97,15 @@ async function selfTest(){
   hosts=hosts.filter(h=>h!==four)
   select(order[2])
   const a=runtime.get(order[0]),b=runtime.get(order[2])
+  const keepId=a.id
+  send('lock')
+  await wait('lock curtain',()=>sessionLocked)
+  send('input',{id:keepId,data:'locked-input-check'})
+  send('testUnlock')
+  await wait('unlock without re-login',()=>!sessionLocked&&a.id===keepId)
+  send('input',{id:keepId,data:'unlocked-input-check'})
+  await wait('input restored',()=>screen(a).includes('received unlocked-input-check'))
+  if(screen(a).includes('received locked-input-check'))throw Error('locked input')
   step='inline rename'
   const renameKey=key=>document.querySelector('.tabNameInput').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
   const originalName=b.s.name
@@ -270,6 +279,86 @@ async function selfTest(){
   detach(b);await wait('float window',()=>floating.has(b.s.id))
   send('dock',{id:b.s.id});await wait('dock window',()=>!floating.has(b.s.id))
   editSession(a.s);$('alias').value='部署';$('memo').value='後端';$('pinned').checked=true;$('editSave').click()
+  step='pane snap'
+  const stageBounds=$('stage').getBoundingClientRect()
+  const {left:sx,top:sy,width:sw,height:sh}=stageBounds
+  const tabFor=id=>tabs.querySelector('[data-work-id="'+id+'"]')
+  function pointer(el,type,x,y,shiftKey=false){
+   el.dispatchEvent(new PointerEvent(type,{shiftKey,isPrimary:true,pointerId:17,bubbles:true,cancelable:true,button:0,buttons:type==='pointerup'?0:1,clientX:x,clientY:y}))
+  }
+  async function dragPane(el,x,y,preview='',cancel=false,shift=false){
+   const r=el.getBoundingClientRect()
+   pointer(el,'pointerdown',r.left+r.width/2,r.top+r.height/2)
+   pointer(window,'pointermove',x,y,shift)
+   if(preview){
+    await wait('preview '+preview,()=>document.querySelector('.snapPreview span')?.textContent===preview)
+    if(preview==='左側')await capture('snap')
+   }
+   if(cancel)window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
+   else pointer(window,'pointerup',x,y,shift)
+   await new Promise(done=>setTimeout(done,10))
+   if(document.querySelector('.paneGhost,.snapPreview'))throw Error('preview cleanup')
+  }
+  select(b.s.id)
+  const originalTabs=order.slice()
+  const dropOnTab=async(from,to)=>{
+   const bounds=tabFor(to).getBoundingClientRect()
+   await dragPane(tabFor(from),bounds.left+bounds.width/2,bounds.top+bounds.height/2)
+  }
+  await dropOnTab(originalTabs[1],originalTabs[2])
+  if(order[2]!==originalTabs[1])throw Error('drag tab reorder')
+  await dropOnTab(originalTabs[1],originalTabs[2])
+  if(order.join()!==originalTabs.join())throw Error('restore tab order')
+  $('toast').hidden=true
+  await dragPane(tabFor(a.s.id),sx+8,sy+sh/2,'左側')
+  if(layout.a!==a.s.id||layout.b!==b.s.id)throw Error('left split')
+  await dragPane(a.paneBar,sx+6,sy+sh/2,'左側 1/3',false,true)
+  if(layout.ratio!==1/3)throw Error('shift third')
+  await dragPane(document.querySelector('.divider.x'),sx+sw*2/3,sy+sh/2)
+  if(layout.ratio!==2/3)throw Error('snap two thirds')
+  document.querySelector('.divider.x').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+  await dragPane(a.paneBar,sx+sw*.75,sy+sh/2,'交換位置')
+  if(layout.a!==b.s.id||layout.b!==a.s.id)throw Error('swap')
+  await dragPane(tabFor(order[1]),sx+sw-9,sy+8,'右上角')
+  if(layout.b.a!==order[1]||new Set(leafIds(layout)).size!==3)throw Error('corner')
+  await capture('corners')
+  const beforeCancel=layout
+  await dragPane(b.paneBar,sx+sw/2,sy+sh-6,'下方',true)
+  if(layout!==beforeCancel)throw Error('escape drag')
+  const bar=document.querySelector('.divider.x')
+  await dragPane(bar,sx+sw*.37,sy+sh/2)
+  if(Math.abs(layout.ratio-.37)>.02||bar!==document.querySelector('.divider.x'))throw Error('resize')
+  bar.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+  if(layout.ratio!==.5)throw Error('balance')
+  await dragPane(b.paneBar,-100,sy+40)
+  await wait('detach by drag',()=>floating.has(b.s.id)&&!leafIds(layout).includes(b.s.id))
+  send('dock',{id:b.s.id})
+  await wait('redock after drag',()=>!floating.has(b.s.id))
+  const liveIds=order.map(id=>runtime.get(id).id).join()
+  for(const [preset,dir] of [['columnsPreset','x'],['rowsPreset','y']]){
+   splitDialog(b.s.id);$(preset).click()
+   if(layout.dir!==dir||leafIds(layout).length!==2)throw Error('split preset '+dir)
+  }
+  await capture('rows')
+  for(const [preset,axis] of [['thirdColumns','w'],['thirdRows','h']]){
+   splitDialog(b.s.id)
+   if(axis==='w')await capture('presets')
+   $(preset).click()
+   const spans=[...paneRects(layout,sw,sh).panes.values()].map(p=>p[axis])
+   if(spans.length!==3||Math.max(...spans)-Math.min(...spans)>1)throw Error('unequal thirds '+spans)
+   await capture(axis==='w'?'thirdcolumns':'thirdrows')
+  }
+  splitDialog(b.s.id);$('gridPreset').click()
+  if(leafIds(layout).join()!==order.join()||document.querySelectorAll('.divider').length!==3)throw Error('grid preset')
+  await capture('grid')
+  if(order.map(id=>runtime.get(id).id).join()!==liveIds)throw Error('preset reconnected')
+  await dragPane(a.paneBar,sx+sw-6,sy+sh-6,'右下角')
+  if(layout.b.b!==a.s.id||leafIds(layout).length!==4)throw Error('grid corner move')
+  for(const [x,y,dir,before] of [[0,300,'x',true],[899,300,'x',false],[450,0,'y',true],[450,599,'y',false]]){
+   const t=snapPlan('a','b',x,y,900,600).tree
+   if(t.dir!==dir||(t.a==='b')!==before)throw Error('edge snap')
+  }
+  layout=null;select(b.s.id)
   split(a.s.id,b.s.id,'x')
   split(b.s.id,order[1],'y')
   await wait('split',()=>document.querySelectorAll('.divider').length===2&&a.term.cols<75&&b.term.rows<30)
@@ -331,7 +420,7 @@ async function selfTest(){
   $('diagnose').click()
   const report=$('connectionList').textContent
   if(!report.includes('connection reset by peer')||!report.includes('第 1 次重連成功')||!report.includes('最近回應'))throw Error('diagnostics '+report.slice(0,230))
-  if(localStorage.getItem(historyKey).includes('private-test-endpoint'))throw Error('diagnostic privacy')
+  if(localStorage.getItem(historyKey)||localStorage.getItem('desktop')||JSON.stringify(connectionEvents).includes('private-test-endpoint'))throw Error('diagnostic privacy')
   await capture('diagnostics')
   $('connections').close()
   if(!screen(b).includes('web-app received marker'))throw Error('lost other tab')

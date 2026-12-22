@@ -1,11 +1,17 @@
 'use strict'
 // Limit auto-copy to mouse selections. Search highlights and programmatic
 // selections must not replace the clipboard. Release may occur outside xterm.
-function bindSelectionCopy(term,enabled,copy,requestHistory,notify){
+function bindSelectionCopy(term,enabled,copy,requestHistory,notify,paste){
  const root=term.element
  let pending=null,replaying=false
  let anchor=null,point=null,token=null,view=null,layer=null,offset=0,loaded=false,visible=null
  const grid=root.querySelector('.xterm-screen')
+ // Route WebView paste events (e.g. Shift+Insert) through the same native
+ // confirmation as Ctrl+V. Do not consume the browser's raw clipboard payload.
+ root.addEventListener('paste',e=>{
+  e.preventDefault();e.stopImmediatePropagation()
+  paste()
+ },true)
  function cell(e){
   const rect=grid.getBoundingClientRect()
   const col=Math.round((e.clientX-rect.left)*term.cols/rect.width)

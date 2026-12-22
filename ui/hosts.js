@@ -26,14 +26,17 @@ function ib(k,title,fn,text=''){
  const b=button(text,title,fn);b.prepend(icon(k));b.setAttribute('aria-label',title);return b
 }
 let overview=true,mode='',aliases=[],configWarning='',loaded=false,hints={},page='overview'
-const marked=new Set(),prefs=JSON.parse(localStorage.getItem('desktop')||'{}')
+const marked=new Set(),prefs={}
+try{
+ const legacy=JSON.parse(localStorage.getItem('desktop')||'{}')
+ if(legacy&&typeof legacy==='object'&&!Array.isArray(legacy))Object.assign(prefs,legacy)
+}catch{/* Corrupt legacy settings must not prevent workspace startup. */}
 prefs.stars??=[];prefs.appearance??='dark';prefs.font??=16
 const titleFor={overview:'主機管理',favorites:'我的收藏',recent:'最近使用'}
 const ident=h=>JSON.stringify([h.host,h.port])
 const starred=h=>prefs.stars.includes(ident(h))
 function appearance(){
  send('theme',{data:prefs.appearance})
- localStorage.setItem('desktop',JSON.stringify(prefs))
  document.body.classList.toggle('dark',prefs.appearance==='dark')
  $('theme').replaceChildren(icon(prefs.appearance==='dark'?'sun':'moon'))
  for(const key of ['appearance','font'])$(key).value=prefs[key]

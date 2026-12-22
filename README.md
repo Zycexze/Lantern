@@ -33,7 +33,7 @@ Here's how that workflow looks in Lantern.
 
 ### 1. Run Lantern on Windows
 
-Version **0.9.8** is an unsigned Windows 11 x64 prototype. It requires .NET Framework 4.8, the WebView2 Runtime, and the Windows OpenSSH Client.
+Version **1.0.0** is an unsigned build for Windows 11 x64. It requires .NET Framework 4.8, the WebView2 Runtime, and the Windows OpenSSH Client.
 
 To build from source, install Git and run the following commands in **PowerShell 7**. The first build downloads dependencies and verifies their checksums.
 
@@ -145,6 +145,16 @@ Connection indicators use **green** for connected, **amber** for connecting or w
 
 **Select across screens.** With copy on selection enabled, keep the left mouse button down and scroll up or down to extend or shorten the selection. Release to copy. For tmux on a shared SSH connection, Lantern requests up to 1,000 lines of available pane history on demand and shows a temporary plain-text view. Wait for the view to scroll before releasing. Zoom a split tmux pane first. Native SSH and applications without tmux history can only use locally available scrollback.
 
+## Arrange terminals
+
+Choose **三欄** for three equal columns or **三列** for three equal rows. For a narrow pane beside a wider one, hold Shift while dragging a tab to an edge. Dividers also snap at one third and two thirds.
+
+Open **Split** (分割畫面) to arrange two terminals side by side (左右), stack them (上下), or tile four terminals (四宮格). Presets use the current tab and visible panes first, fill remaining slots from the tab strip and preserve tab order. Hover over a preset to see which sessions it will use.
+
+Drag a tab or a pane title over the terminal area. The amber outline previews where it will land. Drop near an edge to split a pane or at the outer edge to split the whole workspace. With at least three terminals in the arrangement, you can drop in a corner for a quarter layout. Drag an existing pane onto the center of another to swap them. Press Esc to cancel.
+
+Drag the divider to resize, double-click it to balance the two sides, or double-click a pane title to zoom and restore. Drag outside the main window to open a connected session in a separate window on the target monitor.
+
 ## Connection diagnostics
 
 Click **連線診斷** in the bottom-right corner of a terminal to see the current tab's connection history. Each automatic retry and successful reattachment has its own timestamp. When a shared connection ends, Lantern records the most recent probe latency, consecutive unanswered probes and the number of affected channels when available.
@@ -153,13 +163,18 @@ Shared sessions use the existing heartbeat, normally sent every three seconds. A
 
 The report distinguishes local stops, remote session exits and recognized OpenSSH errors. An unclassified disconnect appears as **原因未明**. Native SSH tabs have no shared heartbeat or separate diagnostic output, so they provide fewer details.
 
-Lantern retains the last 300 events across tabs in local WebView2 storage. Entries use a session ID and structured event fields. They exclude raw console output, credentials, hostnames and terminal commands. Use **清除此分頁紀錄** to clear the current tab's history.
+Lantern retains the last 300 events across tabs in the encrypted workspace. Entries use a session ID and structured event fields. They exclude raw console output, credentials, hostnames and terminal commands. Use **清除此分頁紀錄** to clear the current tab's history.
 
 ## SSH configuration and privacy
 
+- **Local integrity checks.** Lantern checks runtime files against a SHA-256 manifest embedded in the main executable before opening the workspace. Keep the files from one build together. If verification fails, extract a fresh copy from a trusted release into a new folder. Close the app before rebuilding or replacing files.
+- **Local transport.** Lantern checks the connected helper process against the one it launched. The helper checks the pipe server PID before reading SSH arguments. These checks assume a trusted main executable and Windows account. See the [security plan](docs/security-plan.md) for scope and limitations.
+
 - **Host import.** Lantern saves selected aliases and leaves your SSH config unchanged. The importer skips wildcard, negated, and duplicate host entries. It supports relative `Include` paths within `.ssh`. Your local OpenSSH client resolves the actual connection settings.
 - **Authentication.** Lantern does not store or replay SSH passwords. Restarting the app, losing a connection, or changing the alias or port may require authentication again. Jump hosts, key passphrases, and multi-factor authentication may add prompts.
-- **Local workspace.** `%LOCALAPPDATA%\Lantern\workspace.json` and its backup, `workspace.json.bak`, may contain host aliases, session names, notes, paths, and conversation IDs. Keep these files private and avoid putting secrets in notes.
+- **Workspace migration.** Lantern protects workspace.dat and its backup under %LOCALAPPDATA%\Lantern using Windows DPAPI for the current account. It verifies encrypted copies before removing plaintext workspace files. Keep a secure backup before upgrading. Older releases cannot read this format. Avoid alternating between versions. Disk snapshots and browser storage remnants may still contain earlier data.
+- **Locking.** Open Preferences → 安全性 to enable Windows Hello or an idle timer. Both are off by default. Locking hides terminal windows and blocks interactive actions while retaining SSH connections. Transfers may be interrupted. Unlock with configured Windows Hello or lock Windows with Win + L and sign back in.
+- **Terminal input.** The default paste confirmation covers multiline text and control characters. Remote notification hook changes require confirmation in a native Windows dialog.
 - **Test data.** The repository's [sample SSH config](tests/fixtures/config) contains fictional entries for parser tests. Keep your own SSH config and private keys outside the project directory.
 
 ## Development and testing

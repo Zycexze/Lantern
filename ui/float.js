@@ -6,7 +6,7 @@ const fit=new FitAddon.FitAddon()
 t.loadAddon(fit);t.open(box);bindIME(t)
 let autoCopy=false
 const historyReply=bindSelectionCopy(t,()=>autoCopy,data=>send('copy',data),
- seq=>{send('selectionHistory',seq);return true},text=>{document.getElementById('info').textContent=text})
+ seq=>{send('selectionHistory',seq);return true},text=>{document.getElementById('info').textContent=text},()=>send('paste'))
 t.loadAddon(new WebLinksAddon.WebLinksAddon((e,url)=>{if(e.ctrlKey)send('url',url)}))
 t.onData(text=>send('input',text))
 t.onResize(({cols,rows})=>bridge.postMessage({op:'resize',cols,rows}))

@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.Security.Principal;
 using System.Security.AccessControl;
+using System.Diagnostics;
 
 sealed partial class Lantern {
     // A limit per relay record, independent of the total file size.
@@ -65,6 +66,7 @@ sealed partial class Lantern {
             this.app=app;endpoint=Endpoint(first);owner=first.id;
             address="Lantern-"+Guid.NewGuid().ToString("N");
             var acl=new PipeSecurity();
+            acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid,null),PipeAccessRights.FullControl,AccessControlType.Deny));
             acl.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User,PipeAccessRights.FullControl,AccessControlType.Allow));
             pipe=new NamedPipeServerStream(address,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous,65536,65536,acl);
             idle.Tick+=delegate{Shutdown();};
@@ -88,12 +90,16 @@ sealed partial class Lantern {
             app.channels.Add(m.id,this);
             if(ready)Send(line);
         }
-        internal void Start(string path,string args){
+        internal void Start(string args){
             var finished=new ManualResetEvent(false);
             Pty.Worker(delegate{
                 try{
                     pipe.WaitForConnection();
-                    using(var init=new BinaryWriter(pipe,Encoding.UTF8,true)){init.Write(path);init.Write(args);}
+                    if(!tty.OwnsClient(pipe.SafePipeHandle)){
+                        app.UI(delegate{End(1,"本機通訊程序驗證失敗，已取消連線","local");});
+                        return;
+                    }
+                    using(var init=new BinaryWriter(pipe,Encoding.UTF8,true)){init.Write(args);}
                     Pty.Worker(delegate{
                         try{
                             foreach(var line in outgoing.GetConsumingEnumerable()){
@@ -124,7 +130,9 @@ sealed partial class Lantern {
                 finally{finished.Set();}
             });
             Pty.Worker(delegate{
-                tty.Run(Path.Combine(app.root,"Transport.exe"),address,120|(32<<16),
+                int parent;
+                using(var current=Process.GetCurrentProcess())parent=current.Id;
+                tty.Run(Path.Combine(app.root,"Transport.exe"),address+" "+parent+(test?" --self-test":""),120|(32<<16),
                     delegate(byte[] b,int count){
                         var data=Convert.ToBase64String(b,0,count);
                         var fragment=Encoding.UTF8.GetString(b,0,count);
@@ -169,6 +177,16 @@ sealed partial class Lantern {
             choosing=false;
             if(requests.Count==0)idle.Start();
         }
+        internal bool ConfirmHook(Msg m){
+            if(!ready||!Valid(m.data,"(codex|claude) (on|off)"))return false;
+            string tool=m.data.StartsWith("claude")?"Claude Code":"Codex";
+            string action=m.data.EndsWith("on")?"啟用":"停用";
+            string target=endpoint.Replace("|0","").Replace("|",":");
+            return System.Windows.Forms.MessageBox.Show(app,
+                "要在 "+target+" "+action+" "+tool+" 任務通知嗎？\n這會修改該遠端帳號的工具設定。",
+                "Lantern · 遠端設定",System.Windows.Forms.MessageBoxButtons.YesNo,
+                System.Windows.Forms.MessageBoxIcon.Question,System.Windows.Forms.MessageBoxDefaultButton.Button2)==System.Windows.Forms.DialogResult.Yes;
+        }
         internal void Dispatch(Msg m){
             if(m.op=="files"&&ready&&m.data!=null&&m.data.Length<1100000)
                 Send(m.id+" files "+Convert.ToBase64String(Encoding.UTF8.GetBytes(m.data)));
@@ -201,13 +219,13 @@ sealed partial class Lantern {
             idle.Dispose();outgoing.CompleteAdding();pipe.Dispose();tty.Stop();
         }
     }
-    void SharedStart(Msg m,string path,string args){
+    void SharedStart(Msg m,string args){
         Login conn;
         bool fresh=!logins.TryGetValue(Endpoint(m),out conn);
         if(fresh){
             conn=new Login(this,m);logins.Add(Endpoint(m),conn);
         }
         conn.Add(m);
-        if(fresh)conn.Start(path,args);
+        if(fresh)conn.Start(args);
     }
 }

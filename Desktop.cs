@@ -43,7 +43,7 @@ sealed partial class Lantern {
             Next();
         };
         nextAlert.Tick+=delegate{Next();};
-        sampleTick.Tick+=delegate{if(view.CoreWebView2!=null)Post(new{op="tick"});};
+        sampleTick.Tick+=delegate{if(view.CoreWebView2!=null){WatchIdle();Post(new{op="tick"});}};
         sampleTick.Start();
         Resize+=delegate{
             if(WindowState!=FormWindowState.Minimized)previousState=WindowState;
@@ -65,9 +65,19 @@ sealed partial class Lantern {
         }
         foreach(var v in new List<WebView2>(detached.Values))v.FindForm().Close();
     }
-    async void Float(string id,string title){
+    static Rectangle FloatBounds(Rectangle work,Point point,Size size){
+        int w=Math.Min(size.Width,work.Width),h=Math.Min(size.Height,work.Height);
+        return new Rectangle(Math.Max(work.Left,Math.Min(point.X-w/2,work.Right-w)),
+            Math.Max(work.Top,Math.Min(point.Y-18,work.Bottom-h)),w,h);
+    }
+    async void Float(string id,string title,bool dropped){
         if(detached.ContainsKey(id)){detached[id].FindForm().Activate();return;}
         var child=new Form{Text=title+" · Lantern",Icon=Icon,Width=960,Height=640,MinimumSize=new Size(420,300),BackColor=Color.FromArgb(16,16,16)};
+        if(dropped){
+            Point point=Control.MousePosition;
+            child.StartPosition=FormStartPosition.Manual;
+            child.Bounds=FloatBounds(Screen.FromPoint(point).WorkingArea,point,child.Size);
+        }
         if(test){child.Opacity=0;child.ShowInTaskbar=false;}
         var browser=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=child.BackColor};
         child.Controls.Add(browser);
@@ -81,7 +91,7 @@ sealed partial class Lantern {
             const string url="https://lantern.invalid/float.html";
             ConfigureWebView(web,url);
             web.WebMessageReceived+=(s,e)=>{
-                if(e.Source==url)Post(new{op="child",id=id,data=e.WebMessageAsJson});
+                if(!locked&&e.Source==url)Post(new{op="child",id=id,data=e.WebMessageAsJson});
             };
             web.Navigate(url);
         }catch(Exception ex){child.Close();Post(new{op="error",data=ex.Message});}
@@ -89,7 +99,7 @@ sealed partial class Lantern {
     bool DesktopMessage(Msg m){
         WebView2 v;
         switch(m.op){
-            case "detach":Float(m.id,m.data);break;
+            case "detach":Float(m.id,m.data,m.name=="drop");break;
             case "dock":if(detached.TryGetValue(m.id,out v))v.FindForm().Close();break;
             case "mirror":
                 if(detached.TryGetValue(m.id,out v)&&v.CoreWebView2!=null)v.CoreWebView2.PostWebMessageAsString(m.data);break;

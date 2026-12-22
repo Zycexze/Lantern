@@ -66,7 +66,13 @@
 <label>最小化到系統匣<input type="checkbox" id="tray"></label>
 <label>主機資源監控<input type="checkbox" id="metrics"></label>
 <label>自動辨識 AI 對話<input type="checkbox" id="tracking"></label>
-<label>桌面通知<input type="checkbox" id="alerts"></label><p>外觀與字級會自動儲存在這台電腦。</p></dialog>
+<label>桌面通知<input type="checkbox" id="alerts"></label>
+<details id="securityPrefs"><summary>安全性</summary>
+<label>多行貼上前確認<input type="checkbox" id="confirmPaste"></label>
+<label>Windows Hello 解鎖<input type="checkbox" id="hello"></label>
+<label>電腦閒置後鎖定<select id="idleMinutes"><option value="0">關閉</option><option value="5">5 分鐘</option><option value="15">15 分鐘</option><option value="30">30 分鐘</option><option value="60">1 小時</option></select></label>
+<p id="securityHint" role="status">工作區使用 Windows 帳號加密。鎖定時保留連線，重新登入 Windows 也可解鎖。</p>
+<button id="lockNow">立即鎖定 Lantern</button></details></dialog>
 <dialog id="shortcuts"><div class="dialoghead"><h2>鍵盤快捷鍵</h2><button title="關閉"></button></div></dialog>
 <dialog class="tool" id="connections" aria-labelledby="connectionTitle"><div class="dialoghead"><h2 id="connectionTitle">連線診斷</h2><button class="dismiss" aria-label="關閉"></button></div>
 <div id="connectionName"></div><p id="probeSummary"></p>
@@ -75,13 +81,20 @@
 <dialog class="tool" id="editDialog"><div class="dialoghead"><h2>工作資訊</h2><button class="dismiss"></button></div>
 <p id="original"></p><label>顯示名稱<input id="alias" maxlength="70"></label><label>備註<textarea id="memo" rows="4" maxlength="1500"></textarea></label><div class="actions"><label><input type="checkbox" id="pinned">釘選到最前面</label><button class="primary" id="editSave">儲存</button></div></dialog>
 <dialog class="tool" id="splitDialog"><div class="dialoghead"><h2 id="splitTitle">分割畫面</h2><button class="dismiss"></button></div>
-<p>選擇要並排的分頁。拖曳分隔線調整大小，雙擊工作標題放大。</p><div id="splitChoices"></div>
+<div id="arrangePanes">
+<button id="columnsPreset"><svg viewBox="0 0 24 18" aria-hidden="true"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="M12 1v16"/></svg>左右</button>
+<button id="rowsPreset"><svg viewBox="0 0 24 18" aria-hidden="true"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="M1 9h22"/></svg>上下</button>
+<button id="thirdColumns"><svg viewBox="0 0 24 18" aria-hidden="true"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="M8.33 1v16m7.34-16v16"/></svg>三欄</button>
+<button id="thirdRows"><svg viewBox="0 0 24 18" aria-hidden="true"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="M1 6.33h22M1 11.67h22"/></svg>三列</button>
+<button id="gridPreset"><svg viewBox="0 0 24 18" aria-hidden="true"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="M1 9h22M12 1v16"/></svg>四宮格</button>
+</div>
+<p>拖到邊緣分割，按住 Shift 拖曳可佔 1/3。拖到另一格中央交換位置，雙擊分隔線均分。</p><div id="splitChoices"></div>
 <div class="actions"><button id="unsplit">取消分割</button><button id="newRight">右側新增 SSH</button><button id="newBelow">下方新增 SSH</button></div></dialog>
 <dialog class="tool" id="aiDialog"><div class="dialoghead"><h2 id="aiTitle"></h2><button class="dismiss"></button></div>
 <div id="conversation" aria-live="polite"></div><button class="primary" id="resumeAI">在新 tmux 恢復此對話</button>
 <details id="hookOptions"><summary>進階 · 任務通知與權限提醒</summary><p>自動辨識對話不需要 Hook。若要收到任務完成或等待確認的通知，可選擇啟用。啟用後會先備份設定，再加入 Hook，並在遠端 ~/.local/state/lantern 寫入事件程式與對話 ID、目錄、狀態和時間。只會收集 Lantern Shell 或 tmux 內的事件。停用會移除 Hook，保留紀錄。</p>
-<div class="pickRow"><span>~/.codex/hooks.json</span><button data-hook="codex on">啟用 Codex</button><button data-hook="codex off">停用 Codex</button></div>
-<div class="pickRow"><span>~/.claude/settings.json</span><button data-hook="claude on">啟用 Claude</button><button data-hook="claude off">停用 Claude</button></div><p id="hookResult"></p></details></dialog><div id="toast" role="status" hidden></div>
+<div class="pickRow"><span>~/.codex/hooks.json</span><button data-hook="codex on">啟用通知</button><button data-hook="codex off">停用通知</button></div>
+<div class="pickRow"><span>~/.claude/settings.json</span><button data-hook="claude on">啟用通知</button><button data-hook="claude off">停用通知</button></div><p id="hookResult"></p></details></dialog><div id="toast" role="status" hidden></div>
 <script src="diagnostics.js"></script>
 <script src="xterm.js"></script><script src="addon-fit.js"></script><script src="hosts.js"></script><script src="addon-web-links.js"></script><script src="addon-serialize.js"></script><script src="addon-search.js"></script><script src="ime.js"></script><script src="panes.js"></script><script src="desktop.js"></script><script src="app.js"></script><script src="marked.js"></script><script src="preview.js"></script><script src="files.js"></script>
 </body></html>

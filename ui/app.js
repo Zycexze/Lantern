@@ -21,7 +21,10 @@ function warn(text){
  $('toast').textContent=text;$('toast').hidden=false
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,2500)
 }
-function save(){send('save',{data:JSON.stringify({hosts,order,active,layout})})}
+let workspaceReady=false,sessionLocked=false
+function save(){
+ if(workspaceReady)send('save',{data:JSON.stringify({hosts,order,active,layout,prefs,connectionEvents})})
+}
 function focus(){
  if(document.activeElement?.closest('#files'))return
  if(dlg.open){if(scan?.id)scan.term.focus();return}
@@ -82,10 +85,6 @@ function render(){
   const caption=node('span','caption')
   caption.append(node('em','',label(r.host)),node('b','',titleOf(s)))
   tab.append(node('i','dot '+r.state),caption,ib('close',s.shell?'關閉 Shell':'關閉分頁，保留遠端工作',()=>closeTab(id)))
-  tab.draggable=true;tab.ondragstart=e=>e.dataTransfer.setData('text/plain',id)
-  tab.ondragover=e=>e.preventDefault()
-  tab.ondrop=e=>{e.preventDefault();const from=order.indexOf(e.dataTransfer.getData('text/plain'))
-   if(from>=0){const to=order.indexOf(id);order.splice(to,0,...order.splice(from,1));save();render()}}
   if(active===id){
    const rename=ib('config','重新命名',()=>renameTab(tab,s))
    rename.className='renameButton'
@@ -223,6 +222,7 @@ function enqueue(r){
  queue.push(r);pump()
 }
 function pump(){
+ if(sessionLocked)return
  let n=0;const counts=new Map()
  for(const r of runtime.values())if(r.state==='connecting'){
   if(!r.auth)n++
@@ -514,6 +514,18 @@ window.addEventListener('resize',layoutChanged)
 document.fonts.ready.then(layoutChanged)
 window.addEventListener('online',restore)
 bridge.addEventListener('message',({data:m})=>{
+ if(m.op==='locked'){
+  sessionLocked=m.value
+  if(sessionLocked)cancelPaneGesture?.()
+  if(!sessionLocked&&workspaceReady){pump();focus()}
+  return
+ }
+ if(m.op==='lockedTransfer'){links.get(m.id)?.files?.locked();return}
+ if(m.op==='hello'){
+  $('hello').checked=prefs.hello=m.enabled
+  $('securityHint').textContent=m.ok?(m.enabled?'已啟用 Windows Hello。':'已關閉 Windows Hello。'):'驗證未完成，請確認 Windows Hello 已設定。'
+  save();return
+ }
  if(m.op==='activate'){if(runtime.has(m.id)){if(floating.has(m.id))send('dock',{id:m.id});select(m.id)}return}
  if(m.op==='tick'){pulse();return}
  if(m.op==='child'||m.op==='dock'){childEvent(m);return}
@@ -524,17 +536,25 @@ bridge.addEventListener('message',({data:m})=>{
   return
  }
  if(m.op==='error'){warn(m.data);return}
+ if(m.op==='protected'){
+  localStorage.removeItem('desktop');localStorage.removeItem(historyKey);return
+ }
  if(m.op==='init'){
   test=m.test;restoreTest=m.restore
+  const saved=m.data?JSON.parse(m.data):null
+  if(saved?.prefs)Object.assign(prefs,saved.prefs)
+  if(Array.isArray(saved?.connectionEvents))connectionEvents=saved.connectionEvents.slice(-300)
   setupHome();setupTools();send('config')
   if(m.data){
    try{
-    const saved=JSON.parse(m.data);hosts=saved.hosts
+    hosts=saved.hosts
     for(const id of saved.order)if(byId(id)){if(byId(id).pendingResume)byId(id).paused=true;mount(byId(id))}
     if(saved.layout&&leafIds(saved.layout).every(id=>runtime.has(id)))layout=saved.layout
     select(order.includes(saved.active)?saved.active:order[0]||'');restore()
-   }catch{warn('設定讀取失敗，請檢查 workspace.json');return}
+   }catch{warn('工作區讀取失敗，已暫停儲存');return}
   }else render()
+  workspaceReady=true;save()
+  if(m.recovered)warn('已從備份還原工作區')
   if(test){const script=node('script');script.src='smoke.js';document.body.append(script)}
   return
  }

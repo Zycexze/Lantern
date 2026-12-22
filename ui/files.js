@@ -365,9 +365,10 @@ function validateFileBlock(d,offset,first){
   if(busy||transferring)return
   if(downloadOwner)return message('另一個分頁正在下載，請稍候',true)
   downloadOwner=panel
+  const channel=id
   transfer(true)
   try{
-   if((await local('downloadStart',{name:name.split('/').pop()})).cancel)return message('已取消下載')
+   if((await local('downloadStart',{id:channel,name:name.split('/').pop()})).cancel)return message('已取消下載')
    let offset=0,first
    for(;;){
     check()
@@ -377,12 +378,12 @@ function validateFileBlock(d,offset,first){
     if(!first)first={size:d.size,version:d.version}
     offset+=length
     const last=offset===d.size
-    await local('downloadChunk',{name:last?'last':'more',data:d.data})
+    await local('downloadChunk',{id:channel,name:last?'last':'more',data:d.data})
     message('下載 '+name+'  ·  '+bytes(offset)+' / '+bytes(d.size))
     if(last)break
    }
    message('已下載 '+name)
-  }catch(e){send('downloadCancel');fail(e)}finally{downloadOwner=null;transfer(false)}
+  }catch(e){send('downloadCancel',{id:channel});fail(e)}finally{downloadOwner=null;transfer(false)}
  }
  function close(){
   if(panel.isConnected)toggleFiles()
@@ -519,6 +520,10 @@ function validateFileBlock(d,offset,first){
   if(e.code==='KeyF'&&doc&&!doc.image){e.preventDefault();viewer.source();search.hidden=false;search.focus();search.select()}
  }
  update()
- return {attach,detach,connect,disconnected,canClose,dispose,key,reply}
+ function locked(){
+  if(busy)busy.finish(null,Error('Lantern 已鎖定，傳輸已停止'))
+  if(transferring)cancelled=true
+ }
+ return {attach,detach,connect,disconnected,canClose,dispose,key,reply,locked}
  }
 })()
