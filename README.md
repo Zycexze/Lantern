@@ -169,11 +169,9 @@ Lantern retains the last 300 events across tabs in the encrypted workspace. Entr
 
 ## Code signing policy
 
-Lantern v1.0.0 is unsigned. We are applying to the SignPath Foundation. Approval is pending and no release has been signed through the program. The following credit will apply only to releases signed through it.
+Lantern v1.0.0 is unsigned.
 
-> Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-[Zycexze](https://github.com/Zycexze) is the sole committer, reviewer and signing approver. The maintainer reviews outside contributions and must manually approve each signing request after verifying its source revision and Windows CI results. Signing requires MFA for repository and SignPath access. Only Lantern.exe and Transport.exe built from this repository through GitHub Actions are eligible. Third-party binaries retain their original signatures and licenses.
+[Zycexze](https://github.com/Zycexze) is the sole committer, reviewer and signing approver. The maintainer reviews outside contributions and must manually approve each signing request after verifying its source revision and Windows CI results. Signing requires MFA for repository and signing service access. Only Lantern.exe and Transport.exe built from this repository through GitHub Actions are eligible. Third-party binaries retain their original signatures and licenses.
 
 See the [privacy policy](PRIVACY.md) for data handling and removal instructions. Lantern's own source is available under the [MIT license](LICENSE).
 
